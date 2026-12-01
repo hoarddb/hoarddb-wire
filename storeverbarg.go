@@ -16,6 +16,7 @@ package ringwire
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"unicode/utf8"
 
@@ -47,6 +48,12 @@ type (
 	ElementArgDoc struct {
 		V []byte `bson:"v"`
 	}
+	// HeapPushArgDoc is the {p, e, v} arg of a push to a heapStore: priority, entry id and element.
+	HeapPushArgDoc struct {
+		P int64  `bson:"p"`
+		E string `bson:"e"`
+		V []byte `bson:"v"`
+	}
 	// PutArgDoc is the {k, v} arg of a put.
 	PutArgDoc struct {
 		K string `bson:"k"`
@@ -72,23 +79,43 @@ func VerbArgRefusal(format string, args ...any) error {
 
 // CheckVerbKey refuses a k or e that is empty, too long or not valid UTF-8; name says which.
 func CheckVerbKey(name, key string) error {
-	if len(key) < 1 || len(key) > MaxVerbKeyBytes {
-		return VerbArgRefusal("%q is %d bytes and must be 1 to %d bytes. Nothing was written", name, len(key), MaxVerbKeyBytes)
-	}
-	// A key comes back in the keys member of a reply, a BSON string, which is UTF-8 (build
-	// SPEC-GAP U85-5).
-	if !utf8.ValidString(key) {
-		return VerbArgRefusal("%q is not valid UTF-8. Nothing was written. Send a key and an entry id as text; encode binary values as hex or base64 first", name)
+	if reason, advice := verbKeyReason(name, len(key), utf8.ValidString(key)); reason != "" {
+		if advice != "" {
+			return VerbArgRefusal("%s. Nothing was written. %s", reason, advice)
+		}
+		return VerbArgRefusal("%s. Nothing was written", reason)
 	}
 	return nil
 }
 
+// verbKeyReason is why a k or e of length bytes is refused, "" when it is taken, and the fix a single
+// verb's refusal adds. A many-element refusal quotes the reason and leaves the advice to its own words.
+func verbKeyReason(name string, length int, validUTF8 bool) (reason, advice string) {
+	if length < 1 || length > MaxVerbKeyBytes {
+		return fmt.Sprintf("%q is %d bytes and must be 1 to %d bytes", name, length, MaxVerbKeyBytes), ""
+	}
+	// A key comes back in the keys member of a reply, a BSON string, which is UTF-8 (build
+	// SPEC-GAP U85-5).
+	if !validUTF8 {
+		return fmt.Sprintf("%q is not valid UTF-8", name), "Send a key and an entry id as text; encode binary values as hex or base64 first"
+	}
+	return "", ""
+}
+
 // CheckVerbElement refuses an element that is not one BSON document.
 func CheckVerbElement(element []byte) error {
-	if len(element) < 1 {
-		return VerbArgRefusal("%q is empty and must be at least 1 byte (a BSON document). Nothing was written", "v")
+	if reason := verbElementReason(element); reason != "" {
+		return VerbArgRefusal("%s. Nothing was written", reason)
 	}
 	return nil
+}
+
+// verbElementReason is why an element v is refused, "" when it is taken.
+func verbElementReason(element []byte) string {
+	if len(element) < 1 {
+		return fmt.Sprintf("%q is empty and must be at least 1 byte (a BSON document)", "v")
+	}
+	return ""
 }
 
 // EncodeVerbDoc is doc as the bytes of a STORE_VERB arg, refused when over the arg cap.
@@ -109,6 +136,36 @@ func EncodeElementArg(element []byte) ([]byte, error) {
 		return nil, err
 	}
 	return EncodeVerbDoc(ElementArgDoc{V: element})
+}
+
+// EncodeHeapPushArg is the {p, e, v} arg of a push to a heapStore.
+func EncodeHeapPushArg(priority int64, entryID string, element []byte) ([]byte, error) {
+	if err := CheckVerbPriority(priority); err != nil {
+		return nil, err
+	}
+	if err := CheckVerbKey("e", entryID); err != nil {
+		return nil, err
+	}
+	if err := CheckVerbElement(element); err != nil {
+		return nil, err
+	}
+	return EncodeVerbDoc(HeapPushArgDoc{P: priority, E: entryID, V: element})
+}
+
+// CheckVerbPriority refuses the lowest int64 as a heap priority, as the owner does.
+func CheckVerbPriority(priority int64) error {
+	if reason := verbPriorityReason(priority); reason != "" {
+		return VerbArgRefusal("%s. Nothing was written", reason)
+	}
+	return nil
+}
+
+// verbPriorityReason is why a heap priority p is refused, "" when it is taken.
+func verbPriorityReason(priority int64) string {
+	if priority == math.MinInt64 {
+		return fmt.Sprintf("%q is %d and must be between %d and %d", "p", priority, int64(math.MinInt64+1), int64(math.MaxInt64))
+	}
+	return ""
 }
 
 // EncodePutArg is the {k, v} arg of a put into a hashStore or btreeStore.

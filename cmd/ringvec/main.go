@@ -187,6 +187,36 @@ type adminForm struct {
 	NodeID         string              `json:"node_id"`
 	DataAddr       string              `json:"data_addr"`
 	Witness        bool                `json:"witness"`
+	AcceptLoss     bool                `json:"accept_loss"`
+	KeyID          string              `json:"key_id"`
+	User           *userForm           `json:"user"`
+}
+
+// userForm is the data of one ringwire.RingUserRequest. Expect_seq, enabled, roles and credential are
+// pointers: absent is not the same as 0, false or an empty list.
+type userForm struct {
+	Name          string          `json:"name"`
+	ExpectSeq     *int64          `json:"expect_seq"`
+	ExpectDropSeq int64           `json:"expect_drop_seq"`
+	Credential    *credentialForm `json:"credential"`
+	Enabled       *bool           `json:"enabled"`
+	Roles         *[]grantForm    `json:"roles"`
+	Role          string          `json:"role"`
+	DB            string          `json:"db"`
+}
+
+type credentialForm struct {
+	Algo        string `json:"algo"`
+	SaltHex     string `json:"salt_hex"`
+	HashHex     string `json:"hash_hex"`
+	Memory      int64  `json:"memory"`
+	Iterations  int64  `json:"iterations"`
+	Parallelism int32  `json:"parallelism"`
+}
+
+type grantForm struct {
+	Role string `json:"role"`
+	DB   string `json:"db"`
 }
 
 type adminFieldForm struct {
@@ -563,9 +593,41 @@ func (f adminForm) ringAdmin() (ringwire.RingAdminRequest, error) {
 		Fields: adminFieldsOf(f.Fields), Aggregates: aggregateDeclsOf(f.Aggregates), Add: adminFieldsOf(f.Add), Drop: f.Drop,
 		ExpireField: f.ExpireField, ExpirePaths: f.ExpirePaths, DropExpire: f.DropExpire, Slot: f.Slot, Anyway: f.Anyway,
 		ExpectBucketID: f.ExpectBucketID, Limit: f.Limit, Cursor: cursor,
-		NodeID: f.NodeID, DataAddr: f.DataAddr, Witness: f.Witness,
+		NodeID: f.NodeID, DataAddr: f.DataAddr, Witness: f.Witness, AcceptLoss: f.AcceptLoss, KeyID: f.KeyID,
+	}
+	if f.User != nil {
+		user, err := f.User.ringUser()
+		if err != nil {
+			return ringwire.RingAdminRequest{}, err
+		}
+		admin.User = &user
 	}
 	return admin, nil
+}
+
+func (f userForm) ringUser() (ringwire.RingUserRequest, error) {
+	user := ringwire.RingUserRequest{Name: f.Name, ExpectSeq: f.ExpectSeq, ExpectDropSeq: f.ExpectDropSeq, Enabled: f.Enabled,
+		Grant: ringwire.RingUserGrant{Role: f.Role, DB: f.DB}}
+	if f.Credential != nil {
+		salt, err := hexOf("admin.user.credential.salt_hex", f.Credential.SaltHex)
+		if err != nil {
+			return ringwire.RingUserRequest{}, err
+		}
+		hash, err := hexOf("admin.user.credential.hash_hex", f.Credential.HashHex)
+		if err != nil {
+			return ringwire.RingUserRequest{}, err
+		}
+		user.Credential = &ringwire.RingUserCredential{Algo: f.Credential.Algo, Salt: salt, Hash: hash,
+			Memory: f.Credential.Memory, Iterations: f.Credential.Iterations, Parallelism: f.Credential.Parallelism}
+	}
+	if f.Roles != nil {
+		grants := make([]ringwire.RingUserGrant, len(*f.Roles))
+		for index, grant := range *f.Roles {
+			grants[index] = ringwire.RingUserGrant{Role: grant.Role, DB: grant.DB}
+		}
+		user.Roles = &grants
+	}
+	return user, nil
 }
 
 func adminFieldsOf(forms []adminFieldForm) []ringwire.RingAdminField {
@@ -594,7 +656,7 @@ func aggregateDeclsOf(forms []aggregateDeclForm) []ringwire.AggregateDecl {
 // the vectors carry a reply in. It is the whole document, the batch and get-many
 // answers included: the row's payload_json holds them, so the tool prints them.
 func decodeReply(payload []byte) ([]byte, error) {
-	reply, err := ringwire.DecodeRingReply(payload)
+	reply, err := strictRingReply(payload)
 	if err != nil {
 		if body, decoder, ok := otherReplyBody(payload); ok {
 			return nil, fmt.Errorf("the payload is %s, not the reply to RING_LIST, RING_COUNT, RING_KEYED, RING_BATCH or RING_GET_MANY: %s: %w", body, decoder, err)
@@ -610,6 +672,41 @@ func decodeReply(payload []byte) ([]byte, error) {
 		return nil, fmt.Errorf("writing the reply as Extended JSON: %w", err)
 	}
 	return text, nil
+}
+
+// strictRingReply is DecodeRingReply held to the canonical layout. The driver's own decoder skips a top-level
+// member it does not know (cut-over gap A10), but this tool is the oracle for the Node.js and Python drivers,
+// which keep strict decoding until their own releases adopt the rule, so a reply is taken only when it
+// re-encodes to the bytes it came in.
+func strictRingReply(payload []byte) (ringwire.RingReply, error) {
+	reply, err := ringwire.DecodeRingReply(payload)
+	if err != nil {
+		return ringwire.RingReply{}, err
+	}
+	again, err := ringwire.EncodeRingReply(reply)
+	if err != nil {
+		return ringwire.RingReply{}, err
+	}
+	if !bytes.Equal(again, payload) {
+		return ringwire.RingReply{}, errors.New("a ring reply does not have the canonical layout (members in order, none duplicated or extra, the stated types, absent rather than empty or 0)")
+	}
+	return reply, nil
+}
+
+// strictRingError is strictRingReply for an error payload.
+func strictRingError(payload []byte) (ringwire.RingError, error) {
+	refusal, err := ringwire.DecodeRingError(payload)
+	if err != nil {
+		return ringwire.RingError{}, err
+	}
+	again, err := ringwire.EncodeRingError(refusal)
+	if err != nil {
+		return ringwire.RingError{}, err
+	}
+	if !bytes.Equal(again, payload) {
+		return ringwire.RingError{}, errors.New("an error payload does not have the canonical layout (code, message, then the detail of the code's shape, in order, none duplicated or extra, the stated types)")
+	}
+	return refusal, nil
 }
 
 // otherReplyBody names a body decodeReply does not read. It is asked only after
@@ -661,7 +758,7 @@ type detailOut struct {
 }
 
 func decodeError(payload []byte) ([]byte, error) {
-	refusal, err := ringwire.DecodeRingError(payload)
+	refusal, err := strictRingError(payload)
 	if err != nil {
 		return nil, fmt.Errorf("the payload is not an error: %w", err)
 	}

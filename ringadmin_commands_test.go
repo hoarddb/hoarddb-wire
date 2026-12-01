@@ -37,6 +37,7 @@ func TestAdminCommandsAreTheCommandsRingAdminAccepts(t *testing.T) {
 		AdminShowDatabases:    {Cmd: AdminShowDatabases},
 		AdminDescribeDatabase: {Cmd: AdminDescribeDatabase, Database: "app"},
 		AdminDescribeNode:     {Cmd: AdminDescribeNode},
+		AdminAlterDatabase:    {Cmd: AdminAlterDatabase, Database: "app", RF: rfOf(2)},
 		AdminSeedingStatus:    {Cmd: AdminSeedingStatus},
 		AdminSeedingRetry:     {Cmd: AdminSeedingRetry, Database: "app", Slot: &zeroSlot},
 		AdminSeedingForget:    {Cmd: AdminSeedingForget, Database: "app", Slot: &zeroSlot},
@@ -45,6 +46,13 @@ func TestAdminCommandsAreTheCommandsRingAdminAccepts(t *testing.T) {
 		AdminLeave:            {Cmd: AdminLeave, NodeID: "node-b"},
 		AdminRemoveNode:       {Cmd: AdminRemoveNode, NodeID: "node-b"},
 		AdminReplaceNode:      {Cmd: AdminReplaceNode, NodeID: "node-b", DataAddr: "node-b.example:4433"},
+		AdminCreateUser:       u1Requests()[0],
+		AdminAlterUser:        u1Requests()[2],
+		AdminDropUser:         u1Requests()[6],
+		AdminGrantRole:        u1Requests()[8],
+		AdminRevokeRole:       u1Requests()[9],
+		AdminShowUsers:        u1Requests()[10],
+		AdminDescribeUser:     u1Requests()[11],
 	}
 	commands := AdminCommands()
 	if len(commands) != len(requests) {

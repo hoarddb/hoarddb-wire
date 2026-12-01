@@ -67,6 +67,12 @@ func bdSame(encoded []byte, encodeErr error, built []byte, decodeErr error) erro
 	return bdAgree(encodeErr, decodeErr)
 }
 
+// bdCredential is a credential document with a salt of saltLen bytes and a hash of hashLen bytes.
+func bdCredential(saltLen, hashLen int) bson.D {
+	return bson.D{{Key: "algo", Value: "argon2id"}, {Key: "salt", Value: bytes.Repeat([]byte{1}, saltLen)}, {Key: "hash", Value: bytes.Repeat([]byte{1}, hashLen)},
+		{Key: "memory", Value: int64(65536)}, {Key: "iterations", Value: int64(3)}, {Key: "parallelism", Value: int32(4)}}
+}
+
 // bdID is the key component of the string "u1".
 var bdID = []byte{0x50, 'u', '1', 0x00, 0x00}
 
@@ -572,6 +578,44 @@ var bdRows = []bdRow{
 		}
 		return err
 	}},
+	{name: "ElementsArg: elements", lowest: 1, highest: 1000, below: true, try: func(n int) error {
+		elements := make([][]byte, n)
+		for i := range elements {
+			elements[i] = []byte{5, 0, 0, 0, 0}
+		}
+		_, err := ElementsArg(elements)
+		return err
+	}},
+	{name: "HeapElementsArg: entries", lowest: 1, highest: 1000, below: true, try: func(n int) error {
+		entries := make([]HeapElement, n)
+		for i := range entries {
+			entries[i] = HeapElement{Priority: 1, EntryID: fmt.Sprint("e", i), Element: []byte{5, 0, 0, 0, 0}}
+		}
+		_, err := HeapElementsArg(entries)
+		return err
+	}},
+	{name: "KeyedElementsArg: elements", lowest: 1, highest: 1000, below: true, try: func(n int) error {
+		elements := make([]KeyedElement, n)
+		for i := range elements {
+			elements[i] = KeyedElement{Key: fmt.Sprint("k", i), Element: []byte{5, 0, 0, 0, 0}}
+		}
+		_, err := KeyedElementsArg(elements)
+		return err
+	}},
+	{name: "ElementsArg: arg bytes", lowest: 23, highest: 1048576, try: func(n int) error {
+		arg, err := ElementsArg([][]byte{make([]byte, n-22)})
+		if err == nil && len(arg) != n {
+			return fmt.Errorf("the arg is %d bytes and %d were asked for", len(arg), n)
+		}
+		return err
+	}},
+	{name: "KeyedElementsArg: arg bytes", lowest: 41, highest: 1048576, try: func(n int) error {
+		arg, err := KeyedElementsArg([]KeyedElement{{Key: "k", Element: make([]byte, n-40)}})
+		if err == nil && len(arg) != n {
+			return fmt.Errorf("the arg is %d bytes and %d were asked for", len(arg), n)
+		}
+		return err
+	}},
 	{name: "CheckIncrements: paths", lowest: 1, highest: 64, below: true, try: func(n int) error {
 		increments := make(bson.D, n)
 		for i := range increments {
@@ -736,6 +780,77 @@ var bdRows = []bdRow{
 	{name: "ReadNumber: int64 bytes", lowest: 8, highest: 8, below: true, plain: true, try: func(n int) error {
 		_, ok := ReadNumber(bsontype.Int64, make([]byte, n))
 		return bdOK(ok)
+	}},
+	{name: "create_user: grants", lowest: 0, highest: 64, below: false, try: func(n int) error {
+		grants := make([]RingUserGrant, n)
+		items := make(bson.A, n)
+		for i := range grants {
+			grants[i] = RingUserGrant{Role: "reader", DB: "app"}
+			items[i] = bson.D{{Key: "role", Value: "reader"}, {Key: "db", Value: "app"}}
+		}
+		built, err := bson.Marshal(bson.D{{Key: "cmd", Value: AdminCreateUser}, {Key: "name", Value: "ada"}, {Key: "expect_drop_seq", Value: int64(0)},
+			{Key: "roles", Value: items}, {Key: "credential", Value: bdCredential(16, 32)}})
+		if err != nil {
+			return err
+		}
+		credential := u1Credential()
+		credential.Salt, credential.Hash = bytes.Repeat([]byte{1}, 16), bytes.Repeat([]byte{1}, 32)
+		encoded, encodeErr := EncodeRingAdmin(RingAdminRequest{Cmd: AdminCreateUser, User: &RingUserRequest{Name: "ada", Roles: &grants, Credential: credential}})
+		_, decodeErr := DecodeRingAdmin(built)
+		return bdSame(encoded, encodeErr, built, decodeErr)
+	}},
+	{name: "create_user: salt bytes", lowest: 16, highest: 64, below: true, try: func(n int) error {
+		built, err := bson.Marshal(bson.D{{Key: "cmd", Value: AdminCreateUser}, {Key: "name", Value: "ada"}, {Key: "expect_drop_seq", Value: int64(0)},
+			{Key: "roles", Value: bson.A{}}, {Key: "credential", Value: bdCredential(n, 32)}})
+		if err != nil {
+			return err
+		}
+		credential := u1Credential()
+		credential.Salt = bytes.Repeat([]byte{1}, n)
+		credential.Hash = bytes.Repeat([]byte{1}, 32)
+		roles := []RingUserGrant{}
+		encoded, encodeErr := EncodeRingAdmin(RingAdminRequest{Cmd: AdminCreateUser, User: &RingUserRequest{Name: "ada", Roles: &roles, Credential: credential}})
+		_, decodeErr := DecodeRingAdmin(built)
+		return bdSame(encoded, encodeErr, built, decodeErr)
+	}},
+	{name: "create_user: hash bytes", lowest: 32, highest: 32, below: true, try: func(n int) error {
+		built, err := bson.Marshal(bson.D{{Key: "cmd", Value: AdminCreateUser}, {Key: "name", Value: "ada"}, {Key: "expect_drop_seq", Value: int64(0)},
+			{Key: "roles", Value: bson.A{}}, {Key: "credential", Value: bdCredential(16, n)}})
+		if err != nil {
+			return err
+		}
+		credential := u1Credential()
+		credential.Salt, credential.Hash = bytes.Repeat([]byte{1}, 16), bytes.Repeat([]byte{1}, n)
+		roles := []RingUserGrant{}
+		encoded, encodeErr := EncodeRingAdmin(RingAdminRequest{Cmd: AdminCreateUser, User: &RingUserRequest{Name: "ada", Roles: &roles, Credential: credential}})
+		_, decodeErr := DecodeRingAdmin(built)
+		return bdSame(encoded, encodeErr, built, decodeErr)
+	}},
+	{name: "user change reply: result bytes", lowest: 1, highest: 512, below: true, try: func(n int) error {
+		built, err := bson.Marshal(bson.D{{Key: "cmd", Value: AdminDropUser}, {Key: "name", Value: "ada"}, {Key: "revision", Value: int64(1)},
+			{Key: "result", Value: strings.Repeat("r", n)}})
+		if err != nil {
+			return err
+		}
+		encoded, encodeErr := EncodeRingAdminReply(RingAdminReply{Cmd: AdminDropUser, Users: &RingAdminUsers{Name: "ada", Revision: 1, Result: strings.Repeat("r", n)}})
+		_, decodeErr := DecodeRingAdminReply(built)
+		return bdSame(encoded, encodeErr, built, decodeErr)
+	}},
+	{name: "show_users reply: users", lowest: 0, highest: 10000, try: func(n int) error {
+		rows := make(bson.A, n)
+		users := make([]RingUserRow, n)
+		for i := range rows {
+			rows[i] = bson.D{{Key: "name", Value: "ada"}, {Key: "roles", Value: bson.A{}}, {Key: "enabled", Value: true}, {Key: "epoch", Value: int64(0)},
+				{Key: "created_ms", Value: int64(0)}, {Key: "password_changed_ms", Value: int64(0)}, {Key: "revision", Value: int64(0)}}
+			users[i] = RingUserRow{Name: "ada", Roles: []RingUserGrant{}, Enabled: true}
+		}
+		built, err := bson.Marshal(bson.D{{Key: "cmd", Value: AdminShowUsers}, {Key: "revision", Value: int64(0)}, {Key: "user_drop_seq", Value: int64(0)}, {Key: "users", Value: rows}})
+		if err != nil {
+			return err
+		}
+		encoded, encodeErr := EncodeRingAdminReply(RingAdminReply{Cmd: AdminShowUsers, Users: &RingAdminUsers{Users: users}})
+		_, decodeErr := DecodeRingAdminReply(built)
+		return bdSame(encoded, encodeErr, built, decodeErr)
 	}},
 	{name: "ReadNumber: double bytes", lowest: 8, highest: 8, below: true, plain: true, try: func(n int) error {
 		_, ok := ReadNumber(bsontype.Double, make([]byte, n))

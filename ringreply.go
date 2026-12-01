@@ -401,6 +401,17 @@ func DecodeRingReply(raw []byte) (RingReply, error) {
 	if _, err := bson.Validate(raw, bson.Limits{Depth: ringReplyDepth, Size: MaxSubScanBody}); err != nil {
 		return RingReply{}, Refusal("a ring reply is not a valid BSON document: %v", err)
 	}
+	return lenientDecode(raw, ringReplyMembers, "a ring reply", decodeRingReplyStrict, []string{"cmd"}, []string{"code", "message"})
+}
+
+// ringReplyMembers is every member name of a RING_REPLY document.
+var ringReplyMembers = memberNamesOf(RingReplyDoc{})
+
+// decodeRingReplyStrict is DecodeRingReply's strict path.
+func decodeRingReplyStrict(raw []byte) (RingReply, error) {
+	if _, err := bson.Validate(raw, bson.Limits{Depth: ringReplyDepth, Size: MaxSubScanBody}); err != nil {
+		return RingReply{}, Refusal("a ring reply is not a valid BSON document: %v", err)
+	}
 	var doc RingReplyDoc
 	if err := bson.Unmarshal(raw, &doc); err != nil {
 		return RingReply{}, Refusal("a ring reply is not a valid BSON document of its kind: %v", err)
@@ -452,10 +463,10 @@ func DecodeRingReply(raw []byte) (RingReply, error) {
 	if err := checkRingReply(reply); err != nil {
 		return RingReply{}, err
 	}
-	againDoc, err := ReplyDocWithAnswers(reply)
-	if err != nil {
-		return RingReply{}, Refusal("a ring reply holds a value that cannot be read back: %v", err)
-	}
+	// The answers' own decoders already held each inner payload to its canonical layout; an error answer's message
+	// may have been escaped for display, so the batch is compared with its answers as they came.
+	againDoc := ReplyDocOf(reply)
+	againDoc.Answers = doc.Answers
 	again, err := bson.Marshal(againDoc)
 	if err != nil {
 		return RingReply{}, Refusal("a ring reply holds a value that cannot be read back: %v", err)

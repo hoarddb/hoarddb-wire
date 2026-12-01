@@ -217,6 +217,9 @@ func CheckVerbArg(verb byte, arg []byte) error {
 	if err != nil || !bytes.Equal(again, arg) {
 		return Refusal("the arg is not one canonical BSON document (trailing bytes, duplicate or reordered fields, or a widened integer)")
 	}
+	if verb == VerbPushMany || verb == VerbPutMany {
+		return checkManyCount(verb, doc, len(arg))
+	}
 	return nil
 }
 

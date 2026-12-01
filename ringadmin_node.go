@@ -37,6 +37,18 @@ const (
 	ServingDiverged = "diverged"
 )
 
+// The values of RingAdminNode.PasswordKey, a cluster member's status for the cluster password key.
+const (
+	// PasswordKeyHeld means the node holds the key.
+	PasswordKeyHeld = "held"
+	// PasswordKeyFetching means the node is fetching it from a peer.
+	PasswordKeyFetching = "fetching"
+	// PasswordKeyNoneYet means the cluster has no key yet.
+	PasswordKeyNoneYet = "none_yet"
+	// PasswordKeyWitness means the node is a witness and never holds one.
+	PasswordKeyWitness = "witness"
+)
+
 // RingAdminNode is the reply of describe_node.
 type RingAdminNode struct {
 	NodeID, Version string
@@ -52,9 +64,16 @@ type RingAdminNode struct {
 	// node's acceptors refused for a range that does not overlap its own.
 	StateRange   string
 	RefusedPeers []string
+	// KeyID is the node's own key id, the one join --key-id names; ClusterIdentity is the key id of
+	// the cluster it belongs to. Each is empty when the server sends none (a v1.1.1 server sends
+	// neither).
+	KeyID, ClusterIdentity string
 	// ClusterVersion is the cluster version of the state the node has applied, 0 when it holds
 	// none (and then left out of the reply).
 	ClusterVersion int32
+	// PasswordKey is the node's status for the cluster password key: held, fetching, none_yet or
+	// witness, empty when the server sends none.
+	PasswordKey string
 	// Host is nil when the server cannot read the machine.
 	Host *RingAdminHost
 }
@@ -95,9 +114,14 @@ type adminNodeReplyDoc struct {
 	Serving      string   `bson:"serving"`
 	StateRange   string   `bson:"state_range,omitempty"`
 	RefusedPeers []string `bson:"refused_peers,omitempty"`
+	// KeyID and ClusterIdentity follow refused_peers and password_key follows cluster_version, in
+	// the server's member order: an encoder that puts one elsewhere fails the byte compare.
+	KeyID           string `bson:"key_id,omitempty"`
+	ClusterIdentity string `bson:"cluster_identity,omitempty"`
 	// ClusterVersion is in the first release's reply, so a CLI of that release decodes every later
 	// node's describe_node (replies are decoded strictly: re-encoded and compared).
 	ClusterVersion int32         `bson:"cluster_version,omitempty"`
+	PasswordKey    string        `bson:"password_key,omitempty"`
 	Host           *adminHostDoc `bson:"host,omitempty"`
 }
 
@@ -118,7 +142,8 @@ func adminNodeReplyDocOf(reply RingAdminReply) adminNodeReplyDoc {
 	node := reply.Node
 	doc := adminNodeReplyDoc{Cmd: reply.Cmd, NodeID: node.NodeID, Version: node.Version, UptimeMS: node.UptimeMS, MemberState: node.MemberState,
 		Members: node.Members, Voters: node.Voters, Epoch: node.Epoch, Leader: node.Leader, DefaultRF: node.DefaultRF, Serving: node.Serving,
-		StateRange: node.StateRange, RefusedPeers: node.RefusedPeers, ClusterVersion: node.ClusterVersion}
+		StateRange: node.StateRange, RefusedPeers: node.RefusedPeers, ClusterVersion: node.ClusterVersion, PasswordKey: node.PasswordKey,
+		KeyID: node.KeyID, ClusterIdentity: node.ClusterIdentity}
 	if host := node.Host; host != nil {
 		hostDoc := adminHostDoc{CPUs: host.CPUs, HostCPUs: host.HostCPUs, MemUsed: host.MemUsed, MemTotal: host.MemTotal, MemSource: host.MemSource}
 		if host.Load != nil {
@@ -135,7 +160,8 @@ func adminNodeReplyDocOf(reply RingAdminReply) adminNodeReplyDoc {
 func adminNodeOf(doc adminNodeReplyDoc) (*RingAdminNode, error) {
 	node := &RingAdminNode{NodeID: doc.NodeID, Version: doc.Version, UptimeMS: doc.UptimeMS, MemberState: doc.MemberState,
 		Members: doc.Members, Voters: doc.Voters, Epoch: doc.Epoch, Leader: doc.Leader, DefaultRF: doc.DefaultRF, Serving: doc.Serving,
-		StateRange: doc.StateRange, RefusedPeers: doc.RefusedPeers, ClusterVersion: doc.ClusterVersion}
+		StateRange: doc.StateRange, RefusedPeers: doc.RefusedPeers, ClusterVersion: doc.ClusterVersion, PasswordKey: doc.PasswordKey,
+		KeyID: doc.KeyID, ClusterIdentity: doc.ClusterIdentity}
 	if doc.Host == nil {
 		return node, nil
 	}
@@ -175,7 +201,7 @@ func CheckAdminNode(node *RingAdminNode) error {
 	for _, check := range []error{
 		text("node_id", node.NodeID, 1, MaxName), text("version", node.Version, 1, MaxName),
 		text("member_state", node.MemberState, 0, ringMaxAdminState), text("leader", node.Leader, 0, MaxName),
-		text("state_range", node.StateRange, 0, 32),
+		text("state_range", node.StateRange, 0, 32), text("key_id", node.KeyID, 0, 80), text("cluster_identity", node.ClusterIdentity, 0, 80),
 	} {
 		if check != nil {
 			return check
@@ -191,6 +217,11 @@ func CheckAdminNode(node *RingAdminNode) error {
 	}
 	if node.ClusterVersion < 0 || node.ClusterVersion > 255 {
 		return Refusal("a describe_node reply has cluster_version %d and a cluster version is 0 (none yet) to 255", node.ClusterVersion)
+	}
+	switch node.PasswordKey {
+	case "", PasswordKeyHeld, PasswordKeyFetching, PasswordKeyNoneYet, PasswordKeyWitness:
+	default:
+		return Refusal("a describe_node reply has password_key %q and it is %s, %s, %s or %s, or absent", node.PasswordKey, PasswordKeyHeld, PasswordKeyFetching, PasswordKeyNoneYet, PasswordKeyWitness)
 	}
 	if node.UptimeMS < 0 || node.Members < 0 || node.Voters < 0 || node.Epoch < 0 {
 		return Refusal("a describe_node reply has uptime_ms %d, members %d, voters %d and epoch %d, each 0 or more", node.UptimeMS, node.Members, node.Voters, node.Epoch)

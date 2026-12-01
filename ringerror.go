@@ -18,6 +18,9 @@ import (
 	"bytes"
 	"fmt"
 	"math"
+	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/hoarddb/hoarddb-bson/bson"
 )
@@ -277,8 +280,21 @@ func decodeRingDetail(code Code, raw []byte) (Detail, error) {
 
 // DecodeRingError reads an OpError payload written by EncodeRingError. It never
 // panics: the payload is validated (size, depth) before it is unpacked, and accepted only
-// if it re-encodes to the same bytes.
+// if it re-encodes to the same bytes. A code this wire does not register (a newer server's, or
+// one this version lost) is not a refusal of the frame: it decodes with its number and the
+// server's own message, and its detail, which has no shape here, is left out.
 func DecodeRingError(raw []byte) (RingError, error) {
+	if _, err := bson.Validate(raw, bson.Limits{Depth: ringErrorDepth, Size: MaxRingErrorPayload}); err != nil {
+		return RingError{}, Refusal("an error payload is not a valid BSON document: %v", err)
+	}
+	return lenientDecode(raw, ringErrorMembers, "an error payload", decodeRingErrorStrict)
+}
+
+// ringErrorMembers is every member name of a ring error document.
+var ringErrorMembers = memberNamesOf(ringErrorDoc{})
+
+// decodeRingErrorStrict is DecodeRingError's strict path.
+func decodeRingErrorStrict(raw []byte) (RingError, error) {
 	if _, err := bson.Validate(raw, bson.Limits{Depth: ringErrorDepth, Size: MaxRingErrorPayload}); err != nil {
 		return RingError{}, Refusal("an error payload is not a valid BSON document: %v", err)
 	}
@@ -290,6 +306,9 @@ func DecodeRingError(raw []byte) (RingError, error) {
 		return RingError{}, Refusal("error code %d is outside 0 to 65535", doc.Code)
 	}
 	refusal := RingError{Code: Code(doc.Code), Message: doc.Message}
+	if !CodeRegistered(refusal.Code) {
+		return decodeUnregisteredRingError(raw, doc)
+	}
 	if len(doc.Detail) != 0 {
 		detail, err := decodeRingDetail(refusal.Code, doc.Detail)
 		if err != nil {
@@ -307,5 +326,73 @@ func DecodeRingError(raw []byte) (RingError, error) {
 	if !bytes.Equal(again, raw) {
 		return RingError{}, Refusal("an error payload does not have the canonical layout (code, message, then the detail of the code's shape, in order, none duplicated or extra, the stated types)")
 	}
-	return refusal, nil
+	return withDisplayMessage(refusal), nil
+}
+
+// decodeUnregisteredRingError reads an error payload whose code the registry does not list: the message must
+// still be non-empty and within its bound, and the document must still have the canonical layout (code,
+// message, then an optional detail document, in that order and those types). The detail is not read, because
+// no shape is known for it.
+func decodeUnregisteredRingError(raw []byte, doc ringErrorDoc) (RingError, error) {
+	if doc.Message == "" {
+		return RingError{}, Refusal("an error needs a message that names the thing and the fix")
+	}
+	if len(doc.Message) > maxRingErrorMessage {
+		return RingError{}, Refusal("the error message is %d bytes and at most %d are taken", len(doc.Message), maxRingErrorMessage)
+	}
+	again, err := bson.Marshal(doc)
+	if err != nil {
+		return RingError{}, fmt.Errorf("encoding an error payload: %w", err)
+	}
+	if !bytes.Equal(again, raw) {
+		return RingError{}, Refusal("an error payload does not have the canonical layout (code, message, then the detail of the code's shape, in order, none duplicated or extra, the stated types)")
+	}
+	return withDisplayMessage(RingError{Code: Code(doc.Code), Message: doc.Message}), nil
+}
+
+// withDisplayMessage makes refusal's message safe to print without refusing the frame: the server builds a message
+// from names and joined errors and never checks its bytes, and the code and detail must reach the caller whatever
+// the text holds. What is escaped, and how:
+//   - control characters (C0, DEL and C1) other than newline and tab: \xNN, so no escape sequence reaches a terminal;
+//   - every byte that is not valid UTF-8: \xNN;
+//   - format characters (Unicode category Cf: the bidirectional controls such as U+202E, zero-width characters such
+//     as U+200B, the byte order mark U+FEFF, the soft hyphen) and the line and paragraph separators U+2028 and
+//     U+2029: \uNNNN (\UNNNNNNNN above U+FFFF), because they reorder, hide or break what is printed.
+//
+// A newline and a tab stay as they are, so a message of several lines stays readable.
+func withDisplayMessage(refusal RingError) RingError {
+	refusal.Message = displayText(refusal.Message)
+	return refusal
+}
+
+// unsafeToPrint reports whether r is escaped by displayText (newline and tab are not).
+func unsafeToPrint(r rune) bool {
+	if r == '\n' || r == '\t' {
+		return false
+	}
+	return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == '\u2028' || r == '\u2029'
+}
+
+func displayText(text string) string {
+	if utf8.ValidString(text) && strings.IndexFunc(text, unsafeToPrint) < 0 {
+		return text
+	}
+	var out strings.Builder
+	for at := 0; at < len(text); {
+		r, width := utf8.DecodeRuneInString(text[at:])
+		switch {
+		case r == utf8.RuneError && width == 1:
+			fmt.Fprintf(&out, "\\x%02x", text[at])
+		case !unsafeToPrint(r):
+			out.WriteRune(r)
+		case unicode.IsControl(r):
+			fmt.Fprintf(&out, "\\x%02x", r)
+		case r > 0xFFFF:
+			fmt.Fprintf(&out, "\\U%08x", r)
+		default:
+			fmt.Fprintf(&out, "\\u%04x", r)
+		}
+		at += width
+	}
+	return out.String()
 }

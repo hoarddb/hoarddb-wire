@@ -20,6 +20,12 @@ func ElementArg(element []byte) ([]byte, error) { return EncodeElementArg(elemen
 // PutArg is the arg of a put into a hashStore or btreeStore.
 func PutArg(key string, element []byte) ([]byte, error) { return EncodePutArg(key, element) }
 
+// HeapPushArg is the arg of a push to a heapStore: a priority (any int64 except the lowest),
+// an entry id of 1 to 1024 bytes that names the element for later reads, and the element.
+func HeapPushArg(priority int64, entryID string, element []byte) ([]byte, error) {
+	return EncodeHeapPushArg(priority, entryID, element)
+}
+
 // TakeKeyArg is the arg of a take from a hashStore or btreeStore.
 func TakeKeyArg(key string) ([]byte, error) { return EncodeTakeKeyArg(key) }
 

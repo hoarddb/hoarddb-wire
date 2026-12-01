@@ -63,6 +63,7 @@ var specCodes = []specCode{
 	{CodeMintFailed, "MINT_FAILED", 0x28, 8},
 	{CodeCorruptKey, "CORRUPT_KEY", 0x29, 2},
 	{CodeSeedHeld, "SEED_HELD", 0x2A, 8},
+	{CodeUserExists, "USER_EXISTS", 0x2B, 2},
 }
 
 // specCondition is one text of conventions "Errors" (and the six queries
@@ -125,6 +126,11 @@ var specConditions = []specCondition{
 	{CodeCorruptKey, CondCorruptKey, KindNone},
 	{CodeSeedHeld, CondSeedHeld, KindCLI},
 	{CodeSeedHeld, CondSeedHeldOnlyCopy, KindCLI},
+	{CodeUserExists, CondUserExists, KindCLI},
+	{CodeInvalidArgument, CondDocumentTooLarge, KindNone},
+	{CodeInvalidArgument, CondMessageTooLarge, KindNone},
+	{CodeRFUnsupported, CondRFUnsupportedAlterVoters, KindCLI},
+	{CodeUnavailable, CondCreateMemoryJoinerHoldsPairs, KindCLI},
 	{CodeUnavailable, CondForwardWriteUnreachable, KindCLI},
 	{CodeUnavailable, CondForwardReadUnreachable, KindCLI},
 	{CodeRFUnsupported, CondRFUnsupportedCreateVoters, KindCLI},
@@ -309,11 +315,13 @@ var grammarForms = []string{
 	"drop bucket <name>",
 	"drop bucket <name> in <db>",
 	"join <node-id>@<host:port>",
+	// A join without the key id the node printed is refused, so a text that says how to join quotes this form; conventions 17 predates --key-id.
+	"join <node-id>@<host:port> --key-id <key id>",
 	"promote <node-id>",
 	"leave <node-id>",
 	"remove-node <node-id>",
 	"replace-node <node-id> --with <node-id>@<host:port>",
-	"replace-node <node-id> --with <node-id>@<host:port> --clear",
+	"replace-node <node-id> --with <node-id>@<host:port> --accept-loss",
 	"nodes",
 	"status",
 	"status seeding",
@@ -328,6 +336,8 @@ var grammarForms = []string{
 	"show buckets in <db> cursor <hex>",
 	"show buckets in <db> limit <n> cursor <hex>",
 	"describe database <name>",
+	"show users",
+	"user describe <name>",
 	"describe bucket <name>",
 	"describe bucket <name> in <db>",
 	"show placement for <id> in <db>.<bucket>",
@@ -354,6 +364,8 @@ func compileForm(form string) *regexp.Regexp {
 		switch form[loc[0]:loc[1]] {
 		case "<body>", "<args>":
 			out.WriteString(`.*`)
+		case "<key id>":
+			out.WriteString(`<key id>`) // the grammar's own two-word placeholder, as the CLI writes it
 		default:
 			out.WriteString(`\S+`)
 		}

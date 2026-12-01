@@ -83,8 +83,13 @@ var errtableCondition = map[string]struct {
 	"MINT_FAILED":                                 {CodeMintFailed, CondMintFailed},
 	"CORRUPT_KEY":                                 {CodeCorruptKey, CondCorruptKey},
 	"SEED_HELD":                                   {CodeSeedHeld, CondSeedHeld},
-	"UNAVAILABLE (forwarded write, owner unreachable)": {CodeUnavailable, CondForwardWriteUnreachable},
-	"UNAVAILABLE (forwarded read, owner unreachable)":  {CodeUnavailable, CondForwardReadUnreachable},
+	"USER_EXISTS":                                 {CodeUserExists, CondUserExists},
+	"UNAVAILABLE (forwarded write, owner unreachable)":         {CodeUnavailable, CondForwardWriteUnreachable},
+	"UNAVAILABLE (forwarded read, owner unreachable)":          {CodeUnavailable, CondForwardReadUnreachable},
+	"RF_UNSUPPORTED (alter, voters)":                           {CodeRFUnsupported, CondRFUnsupportedAlterVoters},
+	"INVALID_ARGUMENT (document too large)":                    {CodeInvalidArgument, CondDocumentTooLarge},
+	"INVALID_ARGUMENT (message too large)":                     {CodeInvalidArgument, CondMessageTooLarge},
+	"UNAVAILABLE (create memory database, joiner holds pairs)": {CodeUnavailable, CondCreateMemoryJoinerHoldsPairs},
 }
 
 // errtableRename is one placeholder the code spells differently from the
@@ -168,8 +173,8 @@ func errtableParse(t *testing.T) []errtableRow {
 		}
 		rows = append(rows, row)
 	}
-	if len(rows) != 40 {
-		t.Fatalf("parsed %d Errors rows from %s, want 40; the table moved or changed shape", len(rows), path)
+	if len(rows) != 45 {
+		t.Fatalf("parsed %d Errors rows from %s, want 45; the table moved or changed shape", len(rows), path)
 	}
 	return rows
 }

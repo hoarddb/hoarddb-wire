@@ -23,7 +23,7 @@ import (
 // is one fact; a code that serves two conditions has two Condition texts.
 type Code uint16
 
-// The refusal codes. 0x01-0x12 are the product's, 0x13-0x2A this design's.
+// The refusal codes. 0x01-0x12 are the product's, 0x13-0x2B this design's.
 // STALE_INCARNATION has no code: it is refused at the handshake and never
 // surfaced.
 const (
@@ -58,6 +58,7 @@ const (
 	CodeMintFailed           Code = 0x28
 	CodeCorruptKey           Code = 0x29
 	CodeSeedHeld             Code = 0x2A
+	CodeUserExists           Code = 0x2B
 )
 
 // codeInfo is the name and exit status of a code. Exit 2 is a mistake the
@@ -100,6 +101,7 @@ var codeTable = map[Code]codeInfo{
 	CodeMintFailed:           {"MINT_FAILED", 8},
 	CodeCorruptKey:           {"CORRUPT_KEY", 2},
 	CodeSeedHeld:             {"SEED_HELD", 8},
+	CodeUserExists:           {"USER_EXISTS", 2},
 }
 
 // Codes returns every registered code in ascending order.

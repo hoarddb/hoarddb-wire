@@ -47,6 +47,8 @@ const (
 	AdminShowBuckets = "show_buckets"
 	// AdminShowDatabases returns one page of the databases the session may see.
 	AdminShowDatabases = "show_databases"
+	// AdminAlterDatabase raises a database's replication factor.
+	AdminAlterDatabase = "alter_database"
 	// AdminDescribeDatabase returns a database's id and replication factor and one page of its buckets.
 	AdminDescribeDatabase = "describe_database"
 	// AdminDescribeNode returns the facts of the node that answers: id, build, uptime, cluster
@@ -61,6 +63,9 @@ const (
 	ringAdminCreateBody = 1 << 20
 	// ringAdminDepth is the document, the fields array and one field document.
 	ringAdminDepth = 4
+	// ringAdminReplyDepth is one more: a show_users reply is the document, the users array, a user document, its
+	// roles array and a grant document.
+	ringAdminReplyDepth = 5
 	// ringMaxFieldWord bounds a field name and a type word: the declaration stores each behind a one-byte length.
 	ringMaxFieldWord = 255
 	// ringMaxAdminListed bounds the buckets of one show_buckets page (the page limit ceiling).
@@ -146,6 +151,18 @@ type RingAdminRequest struct {
 	// for every other command.
 	NodeID, DataAddr string
 	Witness          bool
+	// AcceptLoss is replace_node's accept_loss (the CLI's --accept-loss): replace the node even
+	// though it held the only copy of some pairs, whose documents are then lost. Only replace_node
+	// takes it, and it is left off the wire when false.
+	AcceptLoss bool
+	// KeyID is the key_id of join and replace_node (the CLI's --key-id): the key id the node printed
+	// on its start-up line. It is left off the wire when empty; the v1.2 server's leader refuses a
+	// join or a replace without it and names the fix.
+	KeyID string
+	// User carries the members of the seven user commands (create_user, alter_user, drop_user,
+	// grant_role, revoke_role, show_users, describe_user); show_users takes none, and every other
+	// command sets none.
+	User *RingUserRequest
 }
 
 // The wire documents. Member order is the spec's table and is the canonical layout.
@@ -201,6 +218,12 @@ type adminAlterDoc struct {
 	DropExpire  bool   `bson:"drop_expire,omitempty"`
 }
 
+type adminAlterDatabaseDoc struct {
+	Cmd      string `bson:"cmd"`
+	Database string `bson:"database"`
+	RF       int32  `bson:"rf"`
+}
+
 type adminDescribeDoc struct {
 	Cmd      string `bson:"cmd"`
 	Database string `bson:"database"`
@@ -247,6 +270,7 @@ var adminCommandChecks = []adminCommandCheck{
 	{AdminShowDatabases, checkAdminShowDatabases},
 	{AdminDescribeDatabase, checkAdminDescribeDatabase},
 	{AdminDescribeNode, checkAdminDescribeNode},
+	{AdminAlterDatabase, checkAdminAlterDatabase},
 	{AdminSeedingStatus, checkSeedingRequest},
 	{AdminSeedingRetry, checkSeedingRequest},
 	{AdminSeedingForget, checkSeedingRequest},
@@ -255,6 +279,13 @@ var adminCommandChecks = []adminCommandCheck{
 	{AdminLeave, checkMembershipRequest},
 	{AdminRemoveNode, checkMembershipRequest},
 	{AdminReplaceNode, checkMembershipRequest},
+	{AdminCreateUser, checkUserRequest},
+	{AdminAlterUser, checkUserRequest},
+	{AdminDropUser, checkUserRequest},
+	{AdminGrantRole, checkUserRequest},
+	{AdminRevokeRole, checkUserRequest},
+	{AdminShowUsers, checkUserRequest},
+	{AdminDescribeUser, checkUserRequest},
 }
 
 // adminCommands lists the cmd values, for the refusal that names them.
@@ -396,8 +427,11 @@ func checkAdminAlter(req RingAdminRequest) error {
 
 // adminStray lists the members a command does not take that the request set.
 func adminStray(req RingAdminRequest, takes string) error {
+	if req.User != nil && !isUserCmd(req.Cmd) {
+		return Refusal("%s takes no user member (name, expect_seq, expect_drop_seq, credential, enabled, roles, role, db), which only the user commands take. Remove them", req.Cmd)
+	}
 	if !isMembershipCmd(req.Cmd) {
-		for member, set := range map[string]bool{"node_id": req.NodeID != "", "data_addr": req.DataAddr != "", "witness": req.Witness} {
+		for member, set := range map[string]bool{"node_id": req.NodeID != "", "data_addr": req.DataAddr != "", "witness": req.Witness, "accept_loss": req.AcceptLoss, "key_id": req.KeyID != ""} {
 			if set {
 				return Refusal("%s takes no %s, which only the membership commands take. Remove %s", req.Cmd, member, member)
 			}
@@ -541,6 +575,24 @@ func checkAdminDescribeNode(req RingAdminRequest) error {
 	return adminStray(req, "")
 }
 
+// checkAdminAlterDatabase holds only the shape of the request. The replication factor rules (a factor is only
+// raised, it needs enough members) are the server's, which names them in its refusal.
+func checkAdminAlterDatabase(req RingAdminRequest) error {
+	if err := adminStray(req, "database rf"); err != nil {
+		return err
+	}
+	if err := checkAdminName(req.Cmd, "database", req.Database); err != nil {
+		return err
+	}
+	if req.RF == nil {
+		return Refusal("alter_database: rf is missing. Send rf, the replication factor to raise the database to (2 or more copies needs 3 voters)")
+	}
+	if *req.RF < 1 {
+		return Refusal("alter_database: rf is %d and a replication factor is 1 or more. Send the factor to raise the database to", *req.RF)
+	}
+	return nil
+}
+
 func adminDocOf(req RingAdminRequest) any {
 	switch req.Cmd {
 	case AdminCreateDatabase:
@@ -579,6 +631,8 @@ func adminDocOf(req RingAdminRequest) any {
 		return adminShowDatabasesDoc{Cmd: req.Cmd, Limit: req.Limit, Cursor: req.Cursor}
 	case AdminDescribeNode:
 		return adminNodeRequestDoc{Cmd: req.Cmd}
+	case AdminAlterDatabase:
+		return adminAlterDatabaseDoc{Cmd: req.Cmd, Database: req.Database, RF: *req.RF}
 	case AdminJoin, AdminPromote, AdminLeave, AdminRemoveNode, AdminReplaceNode:
 		return membershipDocOf(req)
 	case AdminSeedingStatus, AdminSeedingRetry, AdminSeedingForget:
@@ -593,11 +647,23 @@ func EncodeRingAdmin(req RingAdminRequest) ([]byte, error) {
 	if err := checkRingAdmin(req); err != nil {
 		return nil, err
 	}
-	raw, err := bson.Marshal(adminDocOf(req))
+	raw, err := adminRequestBytes(req)
 	if err != nil {
 		return nil, fmt.Errorf("encoding an admin request: %w", err)
 	}
+	if isUserCmd(req.Cmd) && len(raw) > ringAdminSmallBody {
+		return nil, Refusal("a %s request is %d bytes and at most %d are taken. Send fewer or shorter role and database names", req.Cmd, len(raw), ringAdminSmallBody)
+	}
 	return raw, nil
+}
+
+// adminRequestBytes is the canonical layout of a checked request: the user commands are written member by
+// member (ringusers.go), every other command from its struct.
+func adminRequestBytes(req RingAdminRequest) ([]byte, error) {
+	if isUserCmd(req.Cmd) {
+		return userRequestBytes(req), nil
+	}
+	return bson.Marshal(adminDocOf(req))
 }
 
 // DecodeRingAdmin reads a RING_ADMIN body written by EncodeRingAdmin. It never panics: the
@@ -626,11 +692,14 @@ func DecodeRingAdmin(raw []byte) (RingAdminRequest, error) {
 	if err := checkRingAdmin(req); err != nil {
 		return RingAdminRequest{}, err
 	}
-	again, err := bson.Marshal(adminDocOf(req))
+	again, err := adminRequestBytes(req)
 	if err != nil {
 		return RingAdminRequest{}, Refusal("an admin request holds a value that cannot be read back: %v", err)
 	}
 	if !bytes.Equal(again, raw) {
+		if isUserCmd(cmd) {
+			return RingAdminRequest{}, errUserLayout(cmd)
+		}
 		return RingAdminRequest{}, Refusal("a %s request does not have the canonical layout (members in order, none duplicated or extra, the stated types, absent rather than written as a default)", cmd)
 	}
 	return req, nil
@@ -709,6 +778,12 @@ func unpackAdmin(cmd string, raw []byte) (RingAdminRequest, error) {
 			return bad(err)
 		}
 		return RingAdminRequest{Cmd: cmd, Limit: doc.Limit, Cursor: doc.Cursor}, nil
+	case AdminAlterDatabase:
+		var doc adminAlterDatabaseDoc
+		if err := bson.Unmarshal(raw, &doc); err != nil {
+			return bad(err)
+		}
+		return RingAdminRequest{Cmd: cmd, Database: doc.Database, RF: &doc.RF}, nil
 	case AdminDescribeNode:
 		members, err := bson.Raw(raw).Elements()
 		if err != nil {
@@ -724,6 +799,8 @@ func unpackAdmin(cmd string, raw []byte) (RingAdminRequest, error) {
 		return unpackMembershipRequest(cmd, raw)
 	case AdminSeedingStatus, AdminSeedingRetry, AdminSeedingForget:
 		return unpackSeedingRequest(cmd, raw)
+	case AdminCreateUser, AdminAlterUser, AdminDropUser, AdminGrantRole, AdminRevokeRole, AdminShowUsers, AdminDescribeUser:
+		return unpackUserRequest(cmd, raw)
 	}
 	return RingAdminRequest{}, Refusal("cmd %q is not an admin command. Send one of %s", cmd, adminCommands)
 }
@@ -772,6 +849,11 @@ type RingAdminReply struct {
 	// DatabaseID and RF answer create_database.
 	DatabaseID int64
 	RF         int32
+	// WasRF answers alter_database: the factor in force before it. CopiesReady and CopiesTotal answer
+	// alter_database and describe_database: the slot copies of the committed factor that hold their
+	// committed SEEDED bit, out of every slot copy. CopiesTotal 0 on a describe_database means the
+	// reply carries no progress.
+	WasRF, CopiesReady, CopiesTotal int32
 	// Storage answers create_database and describe_database: "disk" or "memory".
 	Storage string
 	// MemoryBytes and MemoryCapBytes answer describe_database of a memory database and are
@@ -810,6 +892,8 @@ type RingAdminReply struct {
 	Node *RingAdminNode
 	// Seeding answers the three seeding commands and is nil for every other command.
 	Seeding *RingAdminSeeding
+	// Users answers the seven user commands and is nil for every other command.
+	Users *RingAdminUsers
 }
 
 // RingAdminDatabase is one database of a show_databases page.
@@ -833,6 +917,16 @@ type adminDatabaseReplyDoc struct {
 	DatabaseID int64  `bson:"database_id"`
 	RF         int32  `bson:"rf"`
 	Storage    string `bson:"storage"`
+}
+
+type adminAlterDatabaseReplyDoc struct {
+	Cmd         string `bson:"cmd"`
+	DatabaseID  int64  `bson:"database_id"`
+	RF          int32  `bson:"rf"`
+	WasRF       int32  `bson:"was_rf"`
+	CopiesReady int32  `bson:"copies_ready"`
+	// CopiesTotal is at least 1: a database with no ranked member cannot be raised.
+	CopiesTotal int32 `bson:"copies_total"`
 }
 
 type adminReplyFieldDoc struct {
@@ -905,6 +999,11 @@ type adminDescribeDatabaseReplyDoc struct {
 	// MemoryBytes and MemoryCapBytes are present for a memory database only.
 	MemoryBytes    int64 `bson:"memory_bytes,omitempty"`
 	MemoryCapBytes int64 `bson:"memory_cap_bytes,omitempty"`
+	// CopiesReady and CopiesTotal are the progress of the database's copies; both are left out
+	// when the node has no committed seed bits to count (copies_total 0), so a database still
+	// copying with none ready carries copies_total alone.
+	CopiesReady int32 `bson:"copies_ready,omitempty"`
+	CopiesTotal int32 `bson:"copies_total,omitempty"`
 }
 
 // adminBucketIDText is a bucket id as the 16 lowercase hex digits describe bucket prints.
@@ -922,6 +1021,9 @@ func checkRingAdminReply(reply RingAdminReply) error {
 	zeroList := reply.Buckets == nil && !reply.More && len(reply.Cursor) == 0
 	zeroDatabase := reply.DatabaseID == 0 && reply.RF == 0 && reply.Storage == "" && reply.MemoryBytes == 0 && reply.MemoryCapBytes == 0
 	zeroDatabaseList := reply.Name == "" && reply.Databases == nil
+	if (reply.WasRF != 0 || reply.CopiesReady != 0 || reply.CopiesTotal != 0) && reply.Cmd != AdminAlterDatabase && reply.Cmd != AdminDescribeDatabase {
+		return Refusal("a %s reply holds no was_rf, copies_ready or copies_total, which only alter_database and describe_database answer with", reply.Cmd)
+	}
 	if reply.Node != nil && reply.Cmd != AdminDescribeNode {
 		return Refusal("a %s reply holds no node, which only a describe_node reply answers with", reply.Cmd)
 	}
@@ -931,7 +1033,12 @@ func checkRingAdminReply(reply RingAdminReply) error {
 	if reply.Seeding != nil && !isSeedingCmd(reply.Cmd) {
 		return Refusal("a %s reply holds no seeding member, which only the seeding commands answer with", reply.Cmd)
 	}
+	if reply.Users != nil && !isUserCmd(reply.Cmd) {
+		return Refusal("a %s reply holds no user member, which only the user commands answer with", reply.Cmd)
+	}
 	switch reply.Cmd {
+	case AdminCreateUser, AdminAlterUser, AdminDropUser, AdminGrantRole, AdminRevokeRole, AdminShowUsers, AdminDescribeUser:
+		return checkUserReply(reply, reply.Node == nil && reply.Membership == nil && reply.Seeding == nil && zeroBucket && zeroList && zeroDatabase && zeroDatabaseList)
 	case AdminJoin, AdminPromote, AdminLeave, AdminRemoveNode, AdminReplaceNode:
 		return checkMembershipReply(reply, reply.Node == nil && reply.Seeding == nil && zeroBucket && zeroList && zeroDatabase && zeroDatabaseList)
 	case AdminSeedingStatus, AdminSeedingRetry, AdminSeedingForget:
@@ -953,6 +1060,16 @@ func checkRingAdminReply(reply RingAdminReply) error {
 			return Refusal("a describe_node reply is node_id, version, uptime_ms, member_state, members, voters, epoch, leader, default_rf, serving and optionally host, and nothing else")
 		}
 		return CheckAdminNode(reply.Node)
+	case AdminAlterDatabase:
+		if reply.Node != nil || reply.Membership != nil || reply.Seeding != nil || !zeroBucket || !zeroList || !zeroDatabaseList || reply.Storage != "" || reply.MemoryBytes != 0 || reply.MemoryCapBytes != 0 {
+			return Refusal("an alter_database reply is database_id, rf, was_rf, copies_ready and copies_total, and nothing else")
+		}
+		if reply.DatabaseID < 1 || reply.RF < 1 || reply.WasRF < 1 || reply.WasRF > reply.RF {
+			return Refusal("an alter_database reply has database_id %d, rf %d and was_rf %d: the ids are 1 or more and the factor is only ever raised, so was_rf is at most rf", reply.DatabaseID, reply.RF, reply.WasRF)
+		}
+		if reply.CopiesTotal < 1 || reply.CopiesReady < 0 || reply.CopiesReady > reply.CopiesTotal {
+			return Refusal("an alter_database reply has copies_ready %d of copies_total %d: ready is 0 to the total, and the total is 1 or more", reply.CopiesReady, reply.CopiesTotal)
+		}
 	case AdminDropBucket:
 		if reply.BucketID == 0 || reply.State != "dropping" || reply.DeclVersion != 0 || reply.SchemaVersionSeen != 0 || reply.Fields != nil || !zeroList || !zeroDatabase || !zeroDatabaseList {
 			return Refusal("a drop_bucket reply is bucket_id and state \"dropping\", and nothing else: the documents are deleted in the background")
@@ -1011,6 +1128,9 @@ func checkRingAdminReply(reply RingAdminReply) error {
 		}
 		if err := checkAdminStorage(reply.Storage); err != nil {
 			return err
+		}
+		if reply.WasRF != 0 || reply.CopiesTotal < 0 || reply.CopiesReady < 0 || reply.CopiesReady > reply.CopiesTotal {
+			return Refusal("a describe_database reply carries copies_ready and copies_total as a pair, ready 0 to the total, or neither, and this one has %d of %d", reply.CopiesReady, reply.CopiesTotal)
 		}
 		if reply.MemoryBytes < 0 || reply.MemoryCapBytes < 0 || (reply.Storage == AdminStorageDisk && (reply.MemoryBytes != 0 || reply.MemoryCapBytes != 0)) {
 			return Refusal("a describe_database reply carries memory_bytes and memory_cap_bytes only for a memory database, never a negative figure, and this one is %s with %d and %d: send both as 0 for a disk database", reply.Storage, reply.MemoryBytes, reply.MemoryCapBytes)
@@ -1080,6 +1200,8 @@ func adminReplyDocOf(reply RingAdminReply) any {
 		return adminDropReplyDoc{Cmd: reply.Cmd, BucketID: adminBucketIDText(reply.BucketID), State: reply.State}
 	case AdminDescribeNode:
 		return adminNodeReplyDocOf(reply)
+	case AdminAlterDatabase:
+		return adminAlterDatabaseReplyDoc{Cmd: reply.Cmd, DatabaseID: reply.DatabaseID, RF: reply.RF, WasRF: reply.WasRF, CopiesReady: reply.CopiesReady, CopiesTotal: reply.CopiesTotal}
 	case AdminJoin, AdminPromote, AdminLeave, AdminRemoveNode, AdminReplaceNode:
 		return adminMemberReplyDoc{Cmd: reply.Cmd, Epoch: reply.Membership.Epoch, StateSeq: reply.Membership.StateSeq, Result: reply.Membership.Result}
 	case AdminSeedingStatus, AdminSeedingRetry, AdminSeedingForget:
@@ -1113,7 +1235,7 @@ func adminReplyDocOf(reply RingAdminReply) any {
 	}
 	if reply.Cmd == AdminDescribeDatabase {
 		return adminDescribeDatabaseReplyDoc{Cmd: reply.Cmd, Name: reply.Name, DatabaseID: reply.DatabaseID, RF: reply.RF, Storage: reply.Storage, Buckets: listed, More: reply.More, Cursor: reply.Cursor,
-			MemoryBytes: reply.MemoryBytes, MemoryCapBytes: reply.MemoryCapBytes}
+			MemoryBytes: reply.MemoryBytes, MemoryCapBytes: reply.MemoryCapBytes, CopiesReady: reply.CopiesReady, CopiesTotal: reply.CopiesTotal}
 	}
 	return adminListReplyDoc{Cmd: reply.Cmd, Buckets: listed, More: reply.More, Cursor: reply.Cursor}
 }
@@ -1124,22 +1246,49 @@ func EncodeRingAdminReply(reply RingAdminReply) ([]byte, error) {
 	if err := checkRingAdminReply(reply); err != nil {
 		return nil, err
 	}
-	raw, err := bson.Marshal(adminReplyDocOf(reply))
+	raw, err := adminReplyBytes(reply)
 	if err != nil {
 		return nil, fmt.Errorf("encoding an admin reply: %w", err)
 	}
 	// A frame's length counts its opcode and request id as well as the payload.
 	if room := MaxSubScanBody - 1 - RequestIDLen; len(raw) > room {
+		if isUserCmd(reply.Cmd) {
+			return nil, Refusal("a %s reply would be %d bytes and a frame holds at most %d: the users do not fit one reply. Describe them one at a time with describe_user", reply.Cmd, len(raw), room)
+		}
 		return nil, Refusal("an admin reply would be %d bytes and a frame holds at most %d. Ask for a smaller limit", len(raw), room)
 	}
 	return raw, nil
 }
 
+// adminReplyBytes is the canonical layout of a checked reply, as adminRequestBytes is of a request.
+func adminReplyBytes(reply RingAdminReply) ([]byte, error) {
+	if isUserCmd(reply.Cmd) {
+		return userReplyBytes(reply), nil
+	}
+	return bson.Marshal(adminReplyDocOf(reply))
+}
+
 // DecodeRingAdminReply reads a RING_REPLY body written by EncodeRingAdminReply, with the
 // rules of DecodeRingAdmin: validated before it is unpacked, and accepted only if it
 // re-encodes to the same bytes.
+//
+// A top-level member that no admin reply of this driver has is ignored when every member it does know is in
+// its canonical layout (A10); members it knows, and members of nested documents, are checked strictly.
 func DecodeRingAdminReply(raw []byte) (RingAdminReply, error) {
-	if _, err := bson.Validate(raw, bson.Limits{Depth: ringAdminDepth, Size: MaxSubScanBody}); err != nil {
+	if _, err := bson.Validate(raw, bson.Limits{Depth: ringAdminReplyDepth, Size: MaxSubScanBody}); err != nil {
+		return RingAdminReply{}, Refusal("an admin reply is not a valid BSON document: %v", err)
+	}
+	return lenientDecode(raw, adminReplyMembers, "an admin reply", decodeRingAdminReplyStrict)
+}
+
+// adminReplyMembers is every member name of any admin reply document: an unknown name is one in none of them.
+var adminReplyMembers = addMemberNames(memberNamesOf(adminDropReplyDoc{}, adminDatabaseReplyDoc{}, adminBucketReplyDoc{}, adminListReplyDoc{},
+	adminDatabasesReplyDoc{}, adminDescribeDatabaseReplyDoc{}, adminNodeReplyDoc{}, adminMemberReplyDoc{},
+	adminSeedingStatusReplyDoc{}, adminSeedingActionReplyDoc{}, adminAlterDatabaseReplyDoc{}), userReplyMembers...)
+
+// decodeRingAdminReplyStrict is DecodeRingAdminReply's strict path.
+func decodeRingAdminReplyStrict(raw []byte) (RingAdminReply, error) {
+	if _, err := bson.Validate(raw, bson.Limits{Depth: ringAdminReplyDepth, Size: MaxSubScanBody}); err != nil {
 		return RingAdminReply{}, Refusal("an admin reply is not a valid BSON document: %v", err)
 	}
 	cmdValue, err := bson.Raw(raw).LookupErr("cmd")
@@ -1154,7 +1303,7 @@ func DecodeRingAdminReply(raw []byte) (RingAdminReply, error) {
 	if err := checkRingAdminReply(reply); err != nil {
 		return RingAdminReply{}, err
 	}
-	again, err := bson.Marshal(adminReplyDocOf(reply))
+	again, err := adminReplyBytes(reply)
 	if err != nil {
 		return RingAdminReply{}, Refusal("an admin reply holds a value that cannot be read back: %v", err)
 	}
@@ -1189,6 +1338,8 @@ func unpackAdminReply(cmd string, raw []byte) (RingAdminReply, error) {
 		return RingAdminReply{}, Refusal("a %s reply is not the document of that command (its members, each of its stated type): %v", cmd, err)
 	}
 	switch cmd {
+	case AdminCreateUser, AdminAlterUser, AdminDropUser, AdminGrantRole, AdminRevokeRole, AdminShowUsers, AdminDescribeUser:
+		return unpackUserReply(cmd, raw)
 	case AdminJoin, AdminPromote, AdminLeave, AdminRemoveNode, AdminReplaceNode:
 		return unpackMembershipReply(cmd, raw)
 	case AdminSeedingStatus, AdminSeedingRetry, AdminSeedingForget:
@@ -1281,7 +1432,13 @@ func unpackAdminReply(cmd string, raw []byte) (RingAdminReply, error) {
 			return RingAdminReply{}, err
 		}
 		return RingAdminReply{Cmd: cmd, Name: doc.Name, DatabaseID: doc.DatabaseID, RF: doc.RF, Storage: doc.Storage, Buckets: listed, More: doc.More, Cursor: doc.Cursor,
-			MemoryBytes: doc.MemoryBytes, MemoryCapBytes: doc.MemoryCapBytes}, nil
+			MemoryBytes: doc.MemoryBytes, MemoryCapBytes: doc.MemoryCapBytes, CopiesReady: doc.CopiesReady, CopiesTotal: doc.CopiesTotal}, nil
+	case AdminAlterDatabase:
+		var doc adminAlterDatabaseReplyDoc
+		if err := bson.Unmarshal(raw, &doc); err != nil {
+			return bad(err)
+		}
+		return RingAdminReply{Cmd: cmd, DatabaseID: doc.DatabaseID, RF: doc.RF, WasRF: doc.WasRF, CopiesReady: doc.CopiesReady, CopiesTotal: doc.CopiesTotal}, nil
 	}
 	return RingAdminReply{}, Refusal("reply cmd %q is not an admin command (%s)", cmd, adminCommands)
 }
