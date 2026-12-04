@@ -61,6 +61,9 @@ refused: the cluster state moved to state_seq 5 while this command was built on 
 == CONFLICT 0x1D exit=8
 node "n2" is still active at epoch 3, so a replacement cannot take its identity: two nodes writing as n2 would both own its slots. Stop it and wait for it to be declared down ('nodes' shows the state), then 'replace-node n2 --with n2@192.0.2.1:7000'
 
+== CONFLICT (stale seed report) 0x1D exit=8
+seed report of n2 was built for incarnation V_got and n2 is at incarnation V_committed now, so it describes a life this cluster no longer counts and changed no bits. Nothing was changed. The node reports again from the pairs it holds now, so no action is needed; run 'nodes' to see its incarnation, and 'status seeding' on the node to follow the report
+
 == CLUSTER_MISMATCH 0x1E exit=2
 node "n2" belongs to cluster V_node_cluster… but this node belongs to cluster V_this_cluster…. Start it with 'join n2@V_seed_addr'; its own state is discarded and its documents are re-seeded
 

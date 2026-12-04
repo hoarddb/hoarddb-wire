@@ -49,6 +49,24 @@ type oracleRow struct {
 	file, row string
 }
 
+// builtCredentials are the oracle of the two credential inputs while the server's vectors still carry the
+// staged credential (cmd/ringconst ringRowsAwaitingCodec): the layout built by hand with the BSON codec,
+// member by member, not by the codec ringvec runs. When the server's vectors move to stored_key and
+// server_key, these rows go back to the "vectors" oracle.
+var builtCredentials = map[string]bson.D{
+	"admin/create-user": {{Key: "cmd", Value: "create_user"}, {Key: "name", Value: "ada"}, {Key: "expect_drop_seq", Value: int64(3)},
+		{Key: "roles", Value: bson.A{bson.D{{Key: "role", Value: "reader"}, {Key: "db", Value: "app"}}}},
+		{Key: "credential", Value: builtCredential(0x01, 0x0a, 0x0b)}},
+	"admin/alter-user-password": {{Key: "cmd", Value: "alter_user"}, {Key: "name", Value: "ada"},
+		{Key: "credential", Value: builtCredential(0x02, 0x0c, 0x0d)}},
+}
+
+func builtCredential(salt, stored, server byte) bson.D {
+	return bson.D{{Key: "algo", Value: "scram-argon2id"}, {Key: "salt", Value: bytes.Repeat([]byte{salt}, 16)},
+		{Key: "stored_key", Value: bytes.Repeat([]byte{stored}, 32)}, {Key: "server_key", Value: bytes.Repeat([]byte{server}, 32)},
+		{Key: "memory", Value: int64(65536)}, {Key: "iterations", Value: int64(3)}, {Key: "parallelism", Value: int32(4)}}
+}
+
 const (
 	structuralGolden = "../../testdata/ringwire-structural.golden"
 	driverVectors    = "../../testdata/driver-vectors/v1.json"
@@ -286,18 +304,20 @@ var inputRows = []inputRow{
 	{
 		name: "admin/create-user",
 		input: `{"opcode":221,"admin":{"cmd":"create_user","user":{"name":"ada","expect_drop_seq":3,
-			"credential":{"algo":"argon2id","salt_hex":"01010101010101010101010101010101",
-			"hash_hex":"b937fc1d288d8159cd8ef18e1efbde8b82d51d813781db154d299557d004d13c",
+			"credential":{"algo":"scram-argon2id","salt_hex":"01010101010101010101010101010101",
+			"stored_key_hex":"0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+			"server_key_hex":"0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
 			"memory":65536,"iterations":3,"parallelism":4},"roles":[{"role":"reader","db":"app"}]}}}`,
-		oracle: oracleRow{file: "vectors", row: "ring admin: create_user"},
+		oracle: oracleRow{file: "built", row: "admin/create-user"},
 	},
 	{
 		name: "admin/alter-user-password",
 		input: `{"opcode":221,"admin":{"cmd":"alter_user","user":{"name":"ada",
-			"credential":{"algo":"argon2id","salt_hex":"02020202020202020202020202020202",
-			"hash_hex":"59a2d4ce429e3feb2204be0a46017b0fc08e72a14edefdce8185d8e698ad01f8",
+			"credential":{"algo":"scram-argon2id","salt_hex":"02020202020202020202020202020202",
+			"stored_key_hex":"0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c",
+			"server_key_hex":"0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d",
 			"memory":65536,"iterations":3,"parallelism":4}}}}`,
-		oracle: oracleRow{file: "vectors", row: "ring admin: alter_user of the password"},
+		oracle: oracleRow{file: "built", row: "admin/alter-user-password"},
 	},
 	{
 		name:   "admin/alter-user-disable",
@@ -420,8 +440,18 @@ func TestRingvecEncodesEveryInputRow(t *testing.T) {
 				t.Fatalf("%s names vector row %q, which %s does not hold with a request", row.name, row.oracle.row, driverVectors)
 			}
 			wantHex = vector.Request.PayloadHex
+		case "built":
+			doc, ok := builtCredentials[row.oracle.row]
+			if !ok {
+				t.Fatalf("%s names built row %q, which builtCredentials does not hold", row.name, row.oracle.row)
+			}
+			built, err := bson.Marshal(doc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantHex = hex.EncodeToString(built)
 		default:
-			t.Fatalf("%s names oracle file %q: name golden or vectors", row.name, row.oracle.file)
+			t.Fatalf("%s names oracle file %q: name golden, vectors or built", row.name, row.oracle.file)
 		}
 		var stdout bytes.Buffer
 		if err := run([]string{"encode"}, strings.NewReader(row.input), &stdout); err != nil {

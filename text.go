@@ -89,6 +89,7 @@ const (
 	CondMessageTooLarge
 	CondRFUnsupportedAlterVoters
 	CondCreateMemoryJoinerHoldsPairs
+	CondStaleSeedReport
 )
 
 // Kind says what a text's fix is, so the grammar check knows what to hold it
@@ -215,7 +216,10 @@ var refusalTexts = map[Code]map[Condition]conditionText{
 		CondStateMoved: {KindCLI, `refused: the cluster state moved to state_seq <n> while this command was built on <m>. Nothing was changed. Re-run it ('nodes' prints the current state_seq)`},
 	},
 	CodeConflict: {
-		CondConflict: {KindCLI, `node "<node>" is still <state> at epoch <e>, so a replacement cannot take its identity: two nodes writing as <node> would both own its slots. Stop it and wait for it to be declared down ('nodes' shows the state), then 'replace-node <node> --with <node>@<addr>'`},
+		// A SEEDED or RETIRE built for an earlier life of a member: a replace or a return cleared that
+		// life's bits, and the report would set them again. The reporter reads its records again by itself.
+		CondStaleSeedReport: {KindCLI, `seed report of <node> was built for incarnation <got> and <node> is at incarnation <committed> now, so it describes a life this cluster no longer counts and changed no bits. Nothing was changed. The node reports again from the pairs it holds now, so no action is needed; run 'nodes' to see its incarnation, and 'status seeding' on the node to follow the report`},
+		CondConflict:        {KindCLI, `node "<node>" is still <state> at epoch <e>, so a replacement cannot take its identity: two nodes writing as <node> would both own its slots. Stop it and wait for it to be declared down ('nodes' shows the state), then 'replace-node <node> --with <node>@<addr>'`},
 	},
 	CodeClusterMismatch: {
 		CondClusterMismatch: {KindCLI, `node "<node>" belongs to cluster <node_cluster>… but this node belongs to cluster <this_cluster>…. Start it with 'join <node>@<seed_addr>'; its own state is discarded and its documents are re-seeded`},

@@ -206,12 +206,13 @@ type userForm struct {
 }
 
 type credentialForm struct {
-	Algo        string `json:"algo"`
-	SaltHex     string `json:"salt_hex"`
-	HashHex     string `json:"hash_hex"`
-	Memory      int64  `json:"memory"`
-	Iterations  int64  `json:"iterations"`
-	Parallelism int32  `json:"parallelism"`
+	Algo         string `json:"algo"`
+	SaltHex      string `json:"salt_hex"`
+	StoredKeyHex string `json:"stored_key_hex"`
+	ServerKeyHex string `json:"server_key_hex"`
+	Memory       int64  `json:"memory"`
+	Iterations   int64  `json:"iterations"`
+	Parallelism  int32  `json:"parallelism"`
 }
 
 type grantForm struct {
@@ -613,11 +614,15 @@ func (f userForm) ringUser() (ringwire.RingUserRequest, error) {
 		if err != nil {
 			return ringwire.RingUserRequest{}, err
 		}
-		hash, err := hexOf("admin.user.credential.hash_hex", f.Credential.HashHex)
+		storedKey, err := hexOf("admin.user.credential.stored_key_hex", f.Credential.StoredKeyHex)
 		if err != nil {
 			return ringwire.RingUserRequest{}, err
 		}
-		user.Credential = &ringwire.RingUserCredential{Algo: f.Credential.Algo, Salt: salt, Hash: hash,
+		serverKey, err := hexOf("admin.user.credential.server_key_hex", f.Credential.ServerKeyHex)
+		if err != nil {
+			return ringwire.RingUserRequest{}, err
+		}
+		user.Credential = &ringwire.RingUserCredential{Algo: f.Credential.Algo, Salt: salt, StoredKey: storedKey, ServerKey: serverKey,
 			Memory: f.Credential.Memory, Iterations: f.Credential.Iterations, Parallelism: f.Credential.Parallelism}
 	}
 	if f.Roles != nil {

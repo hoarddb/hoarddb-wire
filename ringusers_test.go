@@ -25,8 +25,8 @@ import (
 )
 
 func u1Credential() *RingUserCredential {
-	return &RingUserCredential{Algo: "argon2id", Salt: bytes.Repeat([]byte{7}, 16), Hash: bytes.Repeat([]byte{9}, 32),
-		Memory: 65536, Iterations: 3, Parallelism: 4}
+	return &RingUserCredential{Algo: CredentialAlgo, Salt: bytes.Repeat([]byte{7}, 16), StoredKey: bytes.Repeat([]byte{9}, 32),
+		ServerKey: bytes.Repeat([]byte{8}, 32), Memory: 65536, Iterations: 3, Parallelism: 4}
 }
 
 func u1Seq(n int64) *int64 { return &n }
@@ -52,7 +52,7 @@ func u1Requests() []RingAdminRequest {
 }
 
 func u1Row() RingUserRow {
-	return RingUserRow{Name: "ada", Roles: []RingUserGrant{{Role: "reader", DB: "app"}}, Enabled: true, Epoch: 2,
+	return RingUserRow{Name: "ada", Roles: []RingUserGrant{{Role: "reader", DB: "app"}}, Enabled: true, LoginGeneration: 2,
 		CreatedMs: 1_700_000_000_000, PasswordChangedMs: 1_700_000_000_000, Revision: 12}
 }
 
@@ -154,9 +154,11 @@ func TestRingUserRequestRefusals(t *testing.T) {
 		{"empty name", RingAdminRequest{Cmd: AdminDropUser, User: &RingUserRequest{}}, []string{"drop_user", "name"}},
 		{"control in name", RingAdminRequest{Cmd: AdminDescribeUser, User: &RingUserRequest{Name: "a\x00b"}}, []string{"name", "control character"}},
 		{"no user members", RingAdminRequest{Cmd: AdminDropUser}, []string{"drop_user", "name"}},
-		{"another algorithm", RingAdminRequest{Cmd: AdminCreateUser, User: &RingUserRequest{Name: "ada", Roles: &roles, Credential: bad(func(c *RingUserCredential) { c.Algo = "plain" })}}, []string{"algo", "argon2id"}},
+		{"another algorithm", RingAdminRequest{Cmd: AdminCreateUser, User: &RingUserRequest{Name: "ada", Roles: &roles, Credential: bad(func(c *RingUserCredential) { c.Algo = "plain" })}}, []string{"algo", "scram-argon2id"}},
+		{"the staged algorithm", RingAdminRequest{Cmd: AdminCreateUser, User: &RingUserRequest{Name: "ada", Roles: &roles, Credential: bad(func(c *RingUserCredential) { c.Algo = "argon2id" })}}, []string{"algo", "scram-argon2id", "never"}},
 		{"short salt", RingAdminRequest{Cmd: AdminCreateUser, User: &RingUserRequest{Name: "ada", Roles: &roles, Credential: bad(func(c *RingUserCredential) { c.Salt = c.Salt[:15] })}}, []string{"salt", "16 to 64"}},
-		{"short hash", RingAdminRequest{Cmd: AdminCreateUser, User: &RingUserRequest{Name: "ada", Roles: &roles, Credential: bad(func(c *RingUserCredential) { c.Hash = c.Hash[:31] })}}, []string{"hash", "32"}},
+		{"short stored key", RingAdminRequest{Cmd: AdminCreateUser, User: &RingUserRequest{Name: "ada", Roles: &roles, Credential: bad(func(c *RingUserCredential) { c.StoredKey = c.StoredKey[:31] })}}, []string{"stored_key", "32"}},
+		{"short server key", RingAdminRequest{Cmd: AdminAlterUser, User: &RingUserRequest{Name: "ada", Credential: bad(func(c *RingUserCredential) { c.ServerKey = c.ServerKey[:31] })}}, []string{"server_key", "32"}},
 		{"zero iterations", RingAdminRequest{Cmd: AdminAlterUser, User: &RingUserRequest{Name: "ada", Credential: bad(func(c *RingUserCredential) { c.Iterations = 0 })}}, []string{"iterations"}},
 		{"negative fence", RingAdminRequest{Cmd: AdminDropUser, User: &RingUserRequest{Name: "ada", ExpectSeq: u1Seq(-1)}}, []string{"expect_seq", "0 or more"}},
 		{"negative drop fence", RingAdminRequest{Cmd: AdminCreateUser, User: &RingUserRequest{Name: "ada", ExpectDropSeq: -1, Roles: &roles, Credential: u1Credential()}}, []string{"expect_drop_seq", "0 or more"}},
@@ -228,15 +230,15 @@ func TestARingUserRequestCarriesNoPasswordMember(t *testing.T) {
 	if got := strings.Join(texts, " "); got != "Name Credential.Algo Roles.Role Roles.DB Grant.Role Grant.DB" {
 		t.Errorf("text members of a user request are %s", got)
 	}
-	if got := strings.Join(blobs, " "); got != "Credential.Salt Credential.Hash" {
+	if got := strings.Join(blobs, " "); got != "Credential.Salt Credential.StoredKey Credential.ServerKey" {
 		t.Errorf("byte members of a user request are %s", got)
 	}
 	roles := []RingUserGrant{}
 	cred := u1Credential()
-	cred.Hash = []byte("correct horse battery staple, a password of 32 bytes"[:32])
+	cred.StoredKey = []byte("correct horse battery staple, a password of 32 bytes"[:32])
 	cred.Algo = "password"
 	if _, err := EncodeRingAdmin(RingAdminRequest{Cmd: AdminCreateUser, User: &RingUserRequest{Name: "ada", Roles: &roles, Credential: cred}}); err == nil {
-		t.Error("a credential whose algorithm is not argon2id was encoded")
+		t.Error("a credential whose algorithm is not scram-argon2id was encoded")
 	}
 }
 
@@ -277,4 +279,93 @@ func fmtLen(err error) string {
 		return ""
 	}
 	return err.Error()
+}
+
+// TestCredentialCarriesTheTwoKeysNeverTheSaltedPassword: [GUARD a credential on the admin wire is
+// algo scram-argon2id, the salt, StoredKey, ServerKey and the work factors, in that order; it has no
+// hash member, so SCRAM's SaltedPassword (from which ClientKey follows) never leaves the client].
+func TestCredentialCarriesTheTwoKeysNeverTheSaltedPassword(t *testing.T) {
+	roles := []RingUserGrant{}
+	for _, cmd := range []string{AdminCreateUser, AdminAlterUser} {
+		request := RingAdminRequest{Cmd: cmd, User: &RingUserRequest{Name: "ada", Credential: u1Credential()}}
+		if cmd == AdminCreateUser {
+			request.User.Roles = &roles
+		}
+		encoded, err := EncodeRingAdmin(request)
+		if err != nil {
+			t.Fatalf("%s: %v", cmd, err)
+		}
+		credential, ok := bson.Raw(encoded).Lookup("credential").DocumentOK()
+		if !ok {
+			t.Fatalf("%s: no credential document", cmd)
+		}
+		elements, err := credential.Elements()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var keys []string
+		for _, element := range elements {
+			keys = append(keys, element.Key())
+		}
+		if got := strings.Join(keys, " "); got != "algo salt stored_key server_key memory iterations parallelism" {
+			t.Errorf("%s: credential members are %q", cmd, got)
+		}
+		if algo, _ := credential.Lookup("algo").StringValueOK(); algo != "scram-argon2id" {
+			t.Errorf("%s: algo %q", cmd, algo)
+		}
+		decoded, err := DecodeRingAdmin(encoded)
+		if err != nil {
+			t.Fatalf("%s: decoding its own bytes: %v", cmd, err)
+		}
+		if !reflect.DeepEqual(decoded.User.Credential, request.User.Credential) {
+			t.Errorf("%s: round trip %+v, want %+v", cmd, decoded.User.Credential, request.User.Credential)
+		}
+	}
+}
+
+// TestUserRowNamesTheLoginGeneration: [GUARD a user row carries login_generation, the counter that ends
+// sessions, and not "epoch", which on this wire means the membership epoch; a row with only "epoch" is
+// refused as not canonical].
+func TestUserRowNamesTheLoginGeneration(t *testing.T) {
+	reply := RingAdminReply{Cmd: AdminDescribeUser, Users: &RingAdminUsers{User: func() *RingUserRow { r := u1Row(); return &r }(), DropSeq: 1}}
+	encoded, err := EncodeRingAdminReply(reply)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row, ok := bson.Raw(encoded).Lookup("user").DocumentOK()
+	if !ok {
+		t.Fatalf("no user row in %x", encoded)
+	}
+	if generation, ok := row.Lookup("login_generation").Int64OK(); !ok || generation != 2 {
+		t.Errorf("login_generation = %d, %v; want 2", generation, ok)
+	}
+	if _, err := row.LookupErr("epoch"); err == nil {
+		t.Error("the row still carries an epoch member")
+	}
+	var top bson.D
+	if err := bson.Unmarshal(encoded, &top); err != nil {
+		t.Fatal(err)
+	}
+	for index, member := range top {
+		if member.Key != "user" {
+			continue
+		}
+		var renamed bson.D
+		if err := bson.Unmarshal(bson.Raw(encoded).Lookup("user").Value, &renamed); err != nil {
+			t.Fatal(err)
+		}
+		for field := range renamed {
+			if renamed[field].Key == "login_generation" {
+				renamed[field].Key = "epoch"
+			}
+		}
+		top[index].Value = renamed
+	}
+	old, err := bson.Marshal(top)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := DecodeRingAdminReply(old); err == nil {
+		t.Error("a row that names the generation epoch was decoded")
+	}
 }

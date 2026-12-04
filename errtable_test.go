@@ -90,6 +90,7 @@ var errtableCondition = map[string]struct {
 	"INVALID_ARGUMENT (document too large)":                    {CodeInvalidArgument, CondDocumentTooLarge},
 	"INVALID_ARGUMENT (message too large)":                     {CodeInvalidArgument, CondMessageTooLarge},
 	"UNAVAILABLE (create memory database, joiner holds pairs)": {CodeUnavailable, CondCreateMemoryJoinerHoldsPairs},
+	"CONFLICT (stale seed report)":                             {CodeConflict, CondStaleSeedReport},
 }
 
 // errtableRename is one placeholder the code spells differently from the
@@ -173,8 +174,8 @@ func errtableParse(t *testing.T) []errtableRow {
 		}
 		rows = append(rows, row)
 	}
-	if len(rows) != 45 {
-		t.Fatalf("parsed %d Errors rows from %s, want 45; the table moved or changed shape", len(rows), path)
+	if len(rows) != 46 {
+		t.Fatalf("parsed %d Errors rows from %s, want 46; the table moved or changed shape", len(rows), path)
 	}
 	return rows
 }
