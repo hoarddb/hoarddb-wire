@@ -69,6 +69,7 @@ var pinnedLimits = []struct {
 	{"MinSaltLen", MinSaltLen, 16},
 	{"MaxSaltLen", MaxSaltLen, 64},
 	{"Argon2HashLen", Argon2HashLen, 32},
+	{"ScramKeyLen", ScramKeyLen, 32},
 	{"CredentialSaltLen", CredentialSaltLen, 16},
 	{"SeedingMaxPage", SeedingMaxPage, 1000},
 	{"SeedingMaxRefusal", SeedingMaxRefusal, 512},

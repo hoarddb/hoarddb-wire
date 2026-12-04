@@ -892,7 +892,7 @@ func ringUserJSON(user ringwire.RingUserRequest) ringJSONObject {
 	object = object.memberWhen(user.ExpectDropSeq != 0, "expect_drop_seq", user.ExpectDropSeq)
 	if credential := user.Credential; credential != nil {
 		object = object.member("credential", ringJSONObject{}.member("algo", credential.Algo).hexMember("salt_hex", credential.Salt).
-			hexMember("hash_hex", credential.Hash).member("memory", credential.Memory).member("iterations", credential.Iterations).
+			hexMember("stored_key_hex", credential.StoredKey).hexMember("server_key_hex", credential.ServerKey).member("memory", credential.Memory).member("iterations", credential.Iterations).
 			member("parallelism", credential.Parallelism))
 	}
 	object = object.memberWhen(user.Enabled != nil, "enabled", user.Enabled)

@@ -62,10 +62,14 @@ const (
 	// MinSaltLen and MaxSaltLen bound a credential's salt, in bytes.
 	MinSaltLen = 16
 	MaxSaltLen = 64
-	// Argon2HashLen is the length of an Argon2id credential hash, in bytes.
+	// Argon2HashLen is the length of the Argon2id output a client derives (SCRAM's SaltedPassword),
+	// in bytes. It never goes on the wire: the keys made from it do.
 	Argon2HashLen = 32
-	// userAlgo is the one credential algorithm the server takes.
-	userAlgo = "argon2id"
+	// ScramKeyLen is the length of a credential's StoredKey and of its ServerKey, in bytes.
+	ScramKeyLen = 32
+	// CredentialAlgo is the one credential algorithm the server takes: scram-argon2id, a StoredKey and a
+	// ServerKey made from the Argon2id output.
+	CredentialAlgo = "scram-argon2id"
 	// ringMaxArgon2Factor bounds memory and iterations: Argon2id takes them as uint32.
 	ringMaxArgon2Factor = 1<<32 - 1
 	// ringMaxArgon2Threads bounds parallelism: Argon2id takes it as uint8.
@@ -99,13 +103,16 @@ type RingUserGrant struct {
 	Role, DB string
 }
 
-// RingUserCredential is a credential the client derived: Argon2id over the password with Salt,
-// giving Hash. The server peppers Hash before it keeps it; the password never leaves the client.
+// RingUserCredential is a credential the client derived: Argon2id over the password with Salt gives
+// SaltedPassword, from which the client makes RFC 5802's StoredKey (SHA-256 of ClientKey) and ServerKey
+// and sends only those two. Neither logs in: a login proof needs ClientKey, which never leaves the client,
+// and neither does the password or SaltedPassword. The server masks both keys before it keeps them.
 type RingUserCredential struct {
-	// Algo is always "argon2id".
+	// Algo is always CredentialAlgo.
 	Algo string
-	// Salt is 16 to 64 random bytes, never shared between accounts; Hash is 32 bytes.
-	Salt, Hash []byte
+	// Salt is 16 to 64 random bytes, never shared between accounts; StoredKey and ServerKey are
+	// ScramKeyLen bytes each.
+	Salt, StoredKey, ServerKey []byte
 	// Memory (KiB) and Iterations are the Argon2id work factors; Parallelism its lanes.
 	Memory, Iterations int64
 	Parallelism        int32
@@ -132,13 +139,14 @@ type RingUserRequest struct {
 	Grant RingUserGrant
 }
 
-// RingUserRow is one account as a reply carries it: never a salt, hash or key id.
+// RingUserRow is one account as a reply carries it: never a salt, key or key id.
 type RingUserRow struct {
 	Name    string
 	Roles   []RingUserGrant
 	Enabled bool
-	// Epoch is the account's login epoch: a new password or a disable moves it.
-	Epoch int64
+	// LoginGeneration moves when the password changes or the account is disabled, which ends the
+	// account's sessions.
+	LoginGeneration int64
 	// CreatedMs and PasswordChangedMs are Unix milliseconds.
 	CreatedMs, PasswordChangedMs int64
 	// Revision is what a later change of this account sends as expect_seq.
@@ -229,12 +237,14 @@ func checkUserGrants(cmd, member string, grants []RingUserGrant) error {
 
 func checkUserCredential(cmd string, c *RingUserCredential) error {
 	switch {
-	case c.Algo != userAlgo:
-		return Refusal("%s: credential algo is %s and only %q is taken. Derive the credential with Argon2id on the client and send the salt and hash, never the password", cmd, echoClipped(c.Algo), userAlgo)
+	case c.Algo != CredentialAlgo:
+		return Refusal("%s: credential algo is %s and only %q is taken. Derive with Argon2id on the client and send the salt, StoredKey and ServerKey, never the password or the Argon2id output", cmd, echoClipped(c.Algo), CredentialAlgo)
 	case len(c.Salt) < MinSaltLen || len(c.Salt) > MaxSaltLen:
 		return Refusal("%s: credential salt is %d bytes and it is %d to %d. Draw a fresh random salt for every credential", cmd, len(c.Salt), MinSaltLen, MaxSaltLen)
-	case len(c.Hash) != Argon2HashLen:
-		return Refusal("%s: credential hash is %d bytes and Argon2id's output is %d. Send the raw Argon2id output", cmd, len(c.Hash), Argon2HashLen)
+	case len(c.StoredKey) != ScramKeyLen:
+		return Refusal("%s: credential stored_key is %d bytes and it is %d (SHA-256 of ClientKey)", cmd, len(c.StoredKey), ScramKeyLen)
+	case len(c.ServerKey) != ScramKeyLen:
+		return Refusal("%s: credential server_key is %d bytes and it is %d (HMAC-SHA256 of the Argon2id output and \"Server Key\")", cmd, len(c.ServerKey), ScramKeyLen)
 	case c.Memory < 1 || c.Memory > ringMaxArgon2Factor:
 		return Refusal("%s: credential memory is %d KiB and it is 1 to %d", cmd, c.Memory, int64(ringMaxArgon2Factor))
 	case c.Iterations < 1 || c.Iterations > ringMaxArgon2Factor:
@@ -320,7 +330,8 @@ func appendUserCredential(doc []byte, c *RingUserCredential) []byte {
 	var cred []byte
 	cred = bsoncore.AppendStringElement(cred, "algo", c.Algo)
 	cred = bsoncore.AppendBinaryElement(cred, "salt", bsontype.BinaryGeneric, c.Salt)
-	cred = bsoncore.AppendBinaryElement(cred, "hash", bsontype.BinaryGeneric, c.Hash)
+	cred = bsoncore.AppendBinaryElement(cred, "stored_key", bsontype.BinaryGeneric, c.StoredKey)
+	cred = bsoncore.AppendBinaryElement(cred, "server_key", bsontype.BinaryGeneric, c.ServerKey)
 	cred = bsoncore.AppendInt64Element(cred, "memory", c.Memory)
 	cred = bsoncore.AppendInt64Element(cred, "iterations", c.Iterations)
 	cred = bsoncore.AppendInt32Element(cred, "parallelism", c.Parallelism)
@@ -396,18 +407,20 @@ func readUserCredential(value bsoncore.Value) (*RingUserCredential, bool) {
 	}
 	var c RingUserCredential
 	var okAlgo, okMemory, okIterations, okParallelism bool
-	var saltType, hashType byte
-	var okSalt, okHash bool
+	var saltType, storedType, serverType byte
+	var okSalt, okStored, okServer bool
 	c.Algo, okAlgo = doc.Lookup("algo").StringValueOK()
 	saltType, c.Salt, okSalt = doc.Lookup("salt").BinaryOK()
-	hashType, c.Hash, okHash = doc.Lookup("hash").BinaryOK()
+	storedType, c.StoredKey, okStored = doc.Lookup("stored_key").BinaryOK()
+	serverType, c.ServerKey, okServer = doc.Lookup("server_key").BinaryOK()
 	c.Memory, okMemory = doc.Lookup("memory").Int64OK()
 	c.Iterations, okIterations = doc.Lookup("iterations").Int64OK()
 	c.Parallelism, okParallelism = doc.Lookup("parallelism").Int32OK()
-	if !okAlgo || !okSalt || !okHash || !okMemory || !okIterations || !okParallelism || saltType != bsontype.BinaryGeneric || hashType != bsontype.BinaryGeneric {
+	if !okAlgo || !okSalt || !okStored || !okServer || !okMemory || !okIterations || !okParallelism ||
+		saltType != bsontype.BinaryGeneric || storedType != bsontype.BinaryGeneric || serverType != bsontype.BinaryGeneric {
 		return nil, false
 	}
-	c.Salt, c.Hash = bytes.Clone(c.Salt), bytes.Clone(c.Hash)
+	c.Salt, c.StoredKey, c.ServerKey = bytes.Clone(c.Salt), bytes.Clone(c.StoredKey), bytes.Clone(c.ServerKey)
 	return &c, true
 }
 
@@ -505,9 +518,9 @@ func checkUserRow(row RingUserRow) error {
 	if err := checkUserGrants("a user reply", "roles", row.Roles); err != nil {
 		return err
 	}
-	if row.Epoch < 0 || row.CreatedMs < 0 || row.PasswordChangedMs < 0 || row.Revision < 0 {
-		return Refusal("user %q of a reply has epoch %d, created_ms %d, password_changed_ms %d and revision %d, each 0 or more",
-			row.Name, row.Epoch, row.CreatedMs, row.PasswordChangedMs, row.Revision)
+	if row.LoginGeneration < 0 || row.CreatedMs < 0 || row.PasswordChangedMs < 0 || row.Revision < 0 {
+		return Refusal("user %q of a reply has login_generation %d, created_ms %d, password_changed_ms %d and revision %d, each 0 or more",
+			row.Name, row.LoginGeneration, row.CreatedMs, row.PasswordChangedMs, row.Revision)
 	}
 	return nil
 }
@@ -558,7 +571,7 @@ func appendUserRow(doc []byte, key string, row RingUserRow) []byte {
 	r = bsoncore.AppendStringElement(r, "name", row.Name)
 	r = appendUserGrants(r, "roles", row.Roles)
 	r = bsoncore.AppendBooleanElement(r, "enabled", row.Enabled)
-	r = bsoncore.AppendInt64Element(r, "epoch", row.Epoch)
+	r = bsoncore.AppendInt64Element(r, "login_generation", row.LoginGeneration)
 	r = bsoncore.AppendInt64Element(r, "created_ms", row.CreatedMs)
 	r = bsoncore.AppendInt64Element(r, "password_changed_ms", row.PasswordChangedMs)
 	r = bsoncore.AppendInt64Element(r, "revision", row.Revision)
@@ -595,15 +608,15 @@ func readUserRow(value bsoncore.Value) (RingUserRow, bool) {
 		return RingUserRow{}, false
 	}
 	var row RingUserRow
-	var okName, okEnabled, okEpoch, okCreated, okChanged, okRevision, okRoles bool
+	var okName, okEnabled, okGeneration, okCreated, okChanged, okRevision, okRoles bool
 	row.Name, okName = doc.Lookup("name").StringValueOK()
 	row.Roles, okRoles = readUserGrants(doc.Lookup("roles"))
 	row.Enabled, okEnabled = doc.Lookup("enabled").BooleanOK()
-	row.Epoch, okEpoch = doc.Lookup("epoch").Int64OK()
+	row.LoginGeneration, okGeneration = doc.Lookup("login_generation").Int64OK()
 	row.CreatedMs, okCreated = doc.Lookup("created_ms").Int64OK()
 	row.PasswordChangedMs, okChanged = doc.Lookup("password_changed_ms").Int64OK()
 	row.Revision, okRevision = doc.Lookup("revision").Int64OK()
-	return row, okName && okRoles && okEnabled && okEpoch && okCreated && okChanged && okRevision
+	return row, okName && okRoles && okEnabled && okGeneration && okCreated && okChanged && okRevision
 }
 
 // unpackUserReply reads a user reply; DecodeRingAdminReply's re-encode compare refuses any

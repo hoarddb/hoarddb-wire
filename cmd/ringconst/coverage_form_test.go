@@ -170,9 +170,14 @@ func TestEveryRingFormHasAVector(t *testing.T) {
 			int(row.Response.Opcode) != ringwire.OpRingReply {
 			continue
 		}
-		request, err := ringwire.DecodeRingAdmin(ringVectorBytes(t, row.Name, row.Request.PayloadHex))
+		payload := ringVectorBytes(t, row.Name, row.Request.PayloadHex)
+		request, err := ringwire.DecodeRingAdmin(payload)
 		if _, awaiting := ringRowsAwaitingCodec[row.Name]; awaiting {
-			// A command the module does not encode yet: its gap adds the codec and removes the name.
+			// A row the module's codec does not decode yet: it still shows that the corpus sends its
+			// command, and the gap that settles the codec removes the name.
+			if cmd, ok := bson.Raw(payload).Lookup("cmd").StringValueOK(); ok {
+				adminCommands[cmd] = true
+			}
 			continue
 		}
 		if err != nil {

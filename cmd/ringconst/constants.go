@@ -278,6 +278,7 @@ func currentRingConstants(sourceDir string) (ringConstants, error) {
 			{"MaxPeek", ringwire.MaxPeek},
 			{"MaxPeekCount", ringwire.MaxPeekCount},
 			{"MaxSaltLen", ringwire.MaxSaltLen},
+			{"ScramKeyLen", ringwire.ScramKeyLen},
 			{"MaxRingErrorPayload", ringwire.MaxRingErrorPayload},
 			{"MaxSubScanBody", ringwire.MaxSubScanBody},
 			{"MaxUserFields", ringwire.MaxUserFields},
@@ -333,6 +334,9 @@ func currentRingConstants(sourceDir string) (ringConstants, error) {
 			},
 			"not_applied_reason": {
 				{"ReasonGuard", ringwire.ReasonGuard},
+			},
+			"credential_algo": {
+				{"CredentialAlgo", ringwire.CredentialAlgo},
 			},
 			"seed_state": {
 				{"SeedPlacing", string(ringwire.SeedPlacing)}, {"SeedSeeding", string(ringwire.SeedSeeding)},

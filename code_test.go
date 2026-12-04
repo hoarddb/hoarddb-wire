@@ -131,6 +131,7 @@ var specConditions = []specCondition{
 	{CodeInvalidArgument, CondMessageTooLarge, KindNone},
 	{CodeRFUnsupported, CondRFUnsupportedAlterVoters, KindCLI},
 	{CodeUnavailable, CondCreateMemoryJoinerHoldsPairs, KindCLI},
+	{CodeConflict, CondStaleSeedReport, KindCLI},
 	{CodeUnavailable, CondForwardWriteUnreachable, KindCLI},
 	{CodeUnavailable, CondForwardReadUnreachable, KindCLI},
 	{CodeRFUnsupported, CondRFUnsupportedCreateVoters, KindCLI},
