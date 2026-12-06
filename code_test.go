@@ -81,7 +81,7 @@ var specConditions = []specCondition{
 	{CodeInvalidArgument, CondLimitAboveMax, KindAPI},
 	{CodeInvalidArgument, CondLimitBelowOne, KindAPI},
 	{CodeInvalidArgument, CondSortNotSupported, KindAPI},
-	{CodeInvalidArgument, CondReadPreference, KindConfig},
+	{CodeInvalidArgument, CondReadPreference, KindCLI},
 	{CodeInvalidArgument, CondExpandTooMany, KindAPI},
 	{CodeInvalidArgument, CondExpandDepth, KindAPI},
 	{CodeInvalidArgument, CondExpandStoreType, KindAPI},
@@ -132,10 +132,28 @@ var specConditions = []specCondition{
 	{CodeRFUnsupported, CondRFUnsupportedAlterVoters, KindCLI},
 	{CodeUnavailable, CondCreateMemoryJoinerHoldsPairs, KindCLI},
 	{CodeConflict, CondStaleSeedReport, KindCLI},
+	{CodeSchemaNotCurrent, CondSchemaKeptMoving, KindCLI},
 	{CodeUnavailable, CondForwardWriteUnreachable, KindCLI},
 	{CodeUnavailable, CondForwardReadUnreachable, KindCLI},
 	{CodeRFUnsupported, CondRFUnsupportedCreateVoters, KindCLI},
 	{CodeRFUnsupported, CondRFUnsupportedCreateData, KindCLI},
+	// The conditions the driver's copy of the table lacked until it was
+	// resynchronised with hoardDB/cluster/text.go: a client can receive each of
+	// them, so the driver renders them too (TestRefusalTextsMatchTheServersTable
+	// holds the texts; this list holds their kinds).
+	{CodeNotFound, CondBucketIndexLostRead, KindCLI},
+	{CodeInvalidArgument, CondAlterLowering, KindNone},
+	{CodeInvalidArgument, CondWriteTooLarge, KindNone},
+	{CodeUnavailable, CondCreateRF1JoinerHoldsPairs, KindCLI},
+	{CodeUnavailable, CondAlterMemberNotActive, KindCLI},
+	{CodeUnavailable, CondAlterStillCopying, KindCLI},
+	{CodeUnavailable, CondPairReplaying, KindCLI},
+	{CodeUnavailable, CondBucketIndexLost, KindCLI},
+	{CodeNotOwner, CondNotOwnerRead, KindNone},
+	{CodeRFUnsupported, CondRFUnsupportedAlterData, KindCLI},
+	{CodeLeaseLapsed, CondLeaseLapsedRead, KindCLI},
+	{CodeSchemaNotCurrent, CondSchemaNotCurrentRead, KindCLI},
+	{CodeDeclUnavailable, CondDeclHolderSilent, KindCLI},
 }
 
 // TestErrorCodesAreUnique is the guard for "no code appears twice": the
