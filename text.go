@@ -80,16 +80,40 @@ const (
 	CondOfBucketNotFound
 	CondOfTypeWord
 	CondRefIDType
+	CondDocumentTooLarge
+	CondWriteTooLarge
+	CondMessageTooLarge
 	CondExpandFieldProjected
 	CondExpandWhereField
 	CondExpandTooManyReads
 	CondExpandFieldType
+	CondPairReplaying
 	CondUserExists
-	CondDocumentTooLarge
-	CondMessageTooLarge
 	CondRFUnsupportedAlterVoters
+	CondRFUnsupportedAlterData
+	CondAlterMemberNotActive
+	CondAlterStillCopying
+	CondAlterLowering
+	CondCreateRF1JoinerHoldsPairs
 	CondCreateMemoryJoinerHoldsPairs
+	CondBucketIndexLost
+	CondBucketIndexLostRead
 	CondStaleSeedReport
+	CondSchemaKeptMoving
+	// CondLeaseLapsedRead is LEASE_LAPSED refused on a read: the node stopped serving, and
+	// nothing was returned (BUG-0787).
+	CondLeaseLapsedRead
+	// CondNotOwnerRead is NOT_OWNER refused on a read: the read loses nothing, and the
+	// developer is told where to send it, not what was written (BUG-0789).
+	CondNotOwnerRead
+	// CondSchemaNotCurrentRead is SCHEMA_NOT_CURRENT refused on a forwarded read whose field
+	// the owner's declaration does not hold: the sender's declaration was old, and sending the
+	// read again is the fix (BUG-0789).
+	CondSchemaNotCurrentRead
+	// CondDeclHolderSilent is DECL_UNAVAILABLE when the one member that holds the bucket document
+	// did not answer the read: it names that member and the slot, so the developer knows which
+	// node to look at (BUG-1042). CondDeclUnavailable stays for a path that knows no holder.
+	CondDeclHolderSilent
 )
 
 // Kind says what a text's fix is, so the grammar check knows what to hold it
@@ -140,14 +164,18 @@ var refusalTexts = map[Code]map[Condition]conditionText{
 	CodeNotFound: {
 		CondBucketNotFound:   {KindCLI, `bucket "<bucket>" not found in database "<db>": the declaration fetch returned no document under that name in <db>._buckets. Run 'show buckets in <db>' to list what exists, or 'create bucket <bucket> { <Field> string }' to create it`},
 		CondOfBucketNotFound: {KindCLI, `field "<field>" of bucket "<bucket>" is declared of "<target>", which does not exist in database "<tdb>". Nothing was created. Run 'show buckets in <tdb>' to list what exists, or 'create bucket <target> in <tdb> { <Field> string }' first, then run this create again`},
-		CondDocumentNotFound: {KindAPI, `document "<id>" is not in <db>.<bucket>. Run 'db.<bucket>.list({limit: 10})' to see what exists, or 'db.<bucket>.insert({_id_: "<id>", <field>: <value>})' to create it`},
+		// A read or write by bucket id that no declaration answers (BUG-0938): the bucket was dropped, or its
+		// entry or declaration was lost with a member replaced with --accept-loss.
+		CondBucketIndexLostRead: {KindCLI, `bucket id <id> of database "<db>" is not declared: no entry in <db>._buckets maps that id to a name, or the declaration it names is gone. Nothing was done. If the bucket was dropped, the id is stale and the request needs no action. If this follows a replace-node with --accept-loss, wait a minute and retry: each member that holds the bucket's declaration rebuilds a lost entry in the background. A bucket that 'show buckets in <db>' does not list lost its declaration with that member, and its slot stays held: dump the database, create it again at the replication factor you want, and restore the dump`},
+		CondDocumentNotFound:    {KindAPI, `document "<id>" is not in <db>.<bucket>. Run 'db.<bucket>.list({limit: 10})' to see what exists, or 'db.<bucket>.insert({_id_: "<id>", <field>: <value>})' to create it`},
 	},
 	CodeInvalidArgument: {
+		CondAlterLowering:        {KindNone, `database "<db>" has replication factor <rf>, and lowering it is not available yet: dropping a copy can drop the only copy of recent writes while any copy is behind. Nothing was changed. The factor can only be raised in this build`},
 		CondBadCursor:            {KindAPI, `cursor is not a valid list cursor for <db>.<bucket>: <reason>, so it cannot say where the last page ended. Start again with 'db.<bucket>.list()'`},
 		CondLimitAboveMax:        {KindAPI, `limit <n> is above this release's maximum page of <max>. Run 'db.<bucket>.list({limit: <max>})' and continue with the cursor it prints`},
 		CondLimitBelowOne:        {KindAPI, `limit <n> is not a page size: leave it out, or write 0, for the default <default>. Run 'db.<bucket>.list({limit: <default>})'`},
 		CondSortNotSupported:     {KindAPI, `sort is not in this release, so the clause would be ignored and the result would look sorted when it is not. Run 'db.<bucket>.list({limit: 100})' — the order is (slot, id): stable, pageable, not meaningful — and sort the page in your program`},
-		CondReadPreference:       {KindConfig, `read_preference is not an option: stale reads are a node setting, not a request. Ask the operator of this node to set 'cluster.stale_reads: true', or read from a node that can see a majority of voters ('nodes' shows which are up)`},
+		CondReadPreference:       {KindCLI, `read_preference is not an option: a read is answered by a node that can see a majority of voters, and the setting that would let any node answer is fixed off in this release. Read from a node that can see a majority of voters ('nodes' shows which are up)`},
 		CondExpandTooMany:        {KindAPI, `expand names <n> fields and a call takes at most 8. Run the list with fewer fields in expand, or run it twice`},
 		CondExpandDepth:          {KindAPI, `expand goes one level: "<bucket>" is itself expanded here. Nothing was read. Remove the inner expand, and read the next level with its own list`},
 		CondExpandStoreType:      {KindAPI, `expand on a store list needs element keys, and a <type> has none. Nothing was read. Use a hashStore or a btreeStore, or read the ids with list and fetch them with get`},
@@ -157,16 +185,32 @@ var refusalTexts = map[Code]map[Condition]conditionText{
 		CondExpandWhereField:     {KindAPI, `where on "<field>" cannot match: <why>. Nothing was read. Run 'describe bucket <bucket> in <db>' to list the declared fields, and name only those in where and in the fields of the expansion`},
 		CondExpandTooManyReads:   {KindAPI, `this call would read <n> distinct documents to expand, and a call reads at most <max>. Nothing was read. Run the call with a smaller limit, or expand fewer fields`},
 		CondExpandFieldType:      {KindAPI, `expand reads field "<field>" of <db>.<bucket> as the far id, and <why>. Nothing was read. Run 'describe bucket <bucket> in <db>' to list the fields and expand a string field; to expand the keys of a store, list the store with expand`},
-		CondDocumentTooLarge:     {KindNone, `document "<id>" in bucket "<bucket>" in database "<db>" is <size>, and the largest document a cluster member can forward or replicate is <limit>. Nothing was written. Keep the file on your own storage and store a pointer document that says where it is (see Large file stores in the user guide)`},
-		CondMessageTooLarge:      {KindNone, `this write is larger than a cluster member can send another member (the limit is <limit>). Nothing was written. Send smaller values, or keep the file on your own storage and store a pointer document that says where it is (see Large file stores in the user guide)`},
 		CondRefIDType:            {KindAPI, `field <field> of <db>.<bucket> refers to <target> and holds ids as text; this value is not text. Nothing was written. Send the target's _id_ as a string`},
+		// A document is not split: it travels to its owner and to every copy in one message, and a
+		// member sends at most peer.DefaultMaxMessageBytes. Refusing it here is the only answer that
+		// keeps the document off one copy and the owner's peers out of the suspect list.
+		CondDocumentTooLarge: {KindNone, `document "<id>" in bucket "<bucket>" in database "<db>" is <size>, and the largest document a cluster member can forward or replicate is <limit>. Nothing was written. Keep the file on your own storage and store a pointer document that says where it is (see Large file stores in the user guide)`},
+		// The same bound seen from a write that is not an insert (an update, a verb) and from a forward that the
+		// transport refused for its size; neither knows a document id to name.
+		CondWriteTooLarge:   {KindNone, `this write carries <size>, and the largest write a cluster member can forward or replicate is <limit>. Nothing was written. Send smaller values, or keep the file on your own storage and store a pointer document that says where it is (see Large file stores in the user guide)`},
+		CondMessageTooLarge: {KindNone, `this write is larger than a cluster member can send another member (the limit is <limit>). Nothing was written. Send smaller values, or keep the file on your own storage and store a pointer document that says where it is (see Large file stores in the user guide)`},
 	},
 	CodeUnavailable: {
-		CondPoisonedLog:                  {KindCLI, `writes to "<db>.<bucket>" are paused on <node>: the write at position <epoch>:<seq> could not be appended to the retained log (<cause>). Nothing was acknowledged and no position was consumed; the slot resumes after the node restarts and replays. Run 'show replication for <db>.<bucket> slot <slot>' to list the paused slots, and 'nodes' to see the node`},
-		CondDeclarationWriteFailed:       {KindCLI, `<op> <db>.<bucket>: the declaration write was confirmed by <c> of <rf> copies, and a declaration must be durable on every copy that is ready to serve it before a schema change is published, so the change was not committed and nothing was altered. Nothing was changed. Retry in a few seconds; 'show replication for <db>._buckets slot <slot>' lists the copies that are behind and 'nodes' shows whether they are down, and a database whose replication factor is above the copies that can be ready is set back with 'alter database <db> { replication_factor: <n> }'`},
-		CondForwardWriteUnreachable:      {KindCLI, `this node forwarded the write to <owner>, which owns its slot, and could not reach <owner> (the connection failed, or <owner> is in backoff after a recent failure). Whether the write was applied is UNKNOWN: <owner> may have applied it before the connection broke. Run 'nodes' to see <owner>, then retry with the same request id, which is safe`},
+		CondPoisonedLog:             {KindCLI, `writes to "<db>.<bucket>" are paused on <node>: the write at position <epoch>:<seq> could not be appended to the retained log (<cause>). Nothing was acknowledged and no position was consumed; the slot resumes after the node restarts and replays. Run 'show replication for <db>.<bucket> slot <slot>' to list the paused slots, and 'nodes' to see the node`},
+		CondDeclarationWriteFailed:  {KindCLI, `<op> <db>.<bucket>: the declaration write was confirmed by <c> of <rf> copies, and a declaration must be durable on every copy that is ready to serve it before a schema change is published, so the change was not committed and nothing was altered. Nothing was changed. Retry in a few seconds; 'show replication for <db>._buckets slot <slot>' lists the copies that are behind and 'nodes' shows whether they are down, and a database whose replication factor is above the copies that can be ready is set back with 'alter database <db> { replication_factor: <n> }'`},
+		CondForwardWriteUnreachable: {KindCLI, `this node forwarded the write to <owner>, which owns its slot, and could not reach <owner> (the connection failed, or <owner> is in backoff after a recent failure). Whether the write was applied is UNKNOWN: <owner> may have applied it before the connection broke. Run 'nodes' to see <owner>, then retry with the same request id, which is safe`},
+		CondForwardReadUnreachable:  {KindCLI, `this node forwarded the read to <owner>, which owns its slot, and could not reach <owner> (the connection failed, or <owner> is in backoff after a recent failure). Nothing was changed. Run 'nodes' to see <owner>, then retry in a few seconds`},
+		// Node to node, and shown to an operator in a handoff, catch-up or seeding status line: a
+		// pair whose boot replay has not finished holds acknowledged writes above its applied
+		// position, so the position is withheld instead of answered low (deferred-pair gate spec 2).
+		CondCreateRF1JoinerHoldsPairs:    {KindCLI, `database "<db>" was not created: <node> is joining and already holds pairs, and a database at replication factor 1 would hold its activation (this build cannot hand the only copy of a slot to a joining node). Nothing was created. Wait until the join finishes ('status seeding' on <node> follows it), or create the database at a factor of 2 or more with 'create database <db> { replication_factor: 2 }'`},
 		CondCreateMemoryJoinerHoldsPairs: {KindCLI, `memory database "<db>" was not created: <node> is joining and already holds pairs, and a memory database keeps one copy and would hold its activation (a memory database is refused any factor above 1). Nothing was created. Wait until the join finishes ('status seeding' on <node> follows it), then run 'create database <db>' again`},
-		CondForwardReadUnreachable:       {KindCLI, `this node forwarded the read to <owner>, which owns its slot, and could not reach <owner> (the connection failed, or <owner> is in backoff after a recent failure). Nothing was changed. Run 'nodes' to see <owner>, then retry in a few seconds`},
+		CondAlterMemberNotActive:         {KindCLI, `database "<db>" was not changed: member <node> is <state>, and a raise now would make copies whose owner may not hold the data. Nothing was changed. Run 'nodes' to see it; raise again once every member is active (a joining member that holds no pairs yet does not block a raise)`},
+		CondAlterStillCopying:            {KindCLI, `database "<db>" is still copying to its replication factor <rf>: <missing> of <total> slot copies are not ready yet. Nothing was changed. Run 'describe database <db>' to follow it, and raise again when it shows every copy ready`},
+		CondPairReplaying:                {KindCLI, `slot <slot> of database <db> on node <node> is replaying its log after a restart and gives no position until that has finished. Nothing was changed. Ask again in a few seconds; 'nodes' shows whether the node that holds the bucket's declaration is up`},
+		// In a catch-up or handoff status line (BUG-0938; a read or write by bucket id uses CondBucketIndexLostRead): the
+		// entry that maps the id to its name is missing (a member replaced with --accept-loss held it, or the bucket was dropped).
+		CondBucketIndexLost: {KindCLI, `bucket id <id> of database "<db>" is not declared: no entry in <db>._buckets maps that id to a name, so the declaration it would be applied under cannot be found. Nothing was applied. If the bucket was dropped, the request is stale and needs no action. If a member was replaced with --accept-loss, the entry may be gone with it: each member that holds the bucket's declaration rebuilds the entry in the background, so run 'show buckets in <db>' and retry in a minute. A bucket that 'show buckets in <db>' does not list lost its declaration with that member, and its slot stays held: dump the database, create it again at the replication factor you want, and restore the dump`},
 	},
 	CodeResultTooLarge: {
 		CondResultTooLarge: {KindAPI, `list <db>.<bucket>: the first document alone is <n> bytes and a document is never split, so the page cannot be built. Read it by key: 'db.<bucket>["<id>"].get()'`},
@@ -179,6 +223,8 @@ var refusalTexts = map[Code]map[Condition]conditionText{
 	},
 	CodeNotOwner: {
 		CondNotOwner: {KindNone, `node <node> is not the owner of "<id>" in <db>.<bucket> at epoch <e>: <owner> owns slot <slot>. Nothing was written. Send it to <owner>, or to any node and let it forward`},
+		// The same refusal on a read, which wrote nothing either (BUG-0789).
+		CondNotOwnerRead: {KindNone, `node <node> is not the owner of "<id>" in <db>.<bucket> at epoch <e>: <owner> owns slot <slot>. Nothing was returned. Send it to <owner>, or to any node and let it forward`},
 	},
 	CodeStaleEpoch: {
 		CondStaleEpoch: {KindCLI, `slot <slot> of <db> is owned by <owner> at epoch <e> and this request carried epoch <e_seen>, so the two sides disagree and nothing was applied (a table older than the node, and a node that learned a higher epoch from a frame, both land here). Refresh with 'show placement for <id> in <db>.<bucket>' and retry`},
@@ -187,7 +233,7 @@ var refusalTexts = map[Code]map[Condition]conditionText{
 		CondOwnerDown: {KindCLI, `<op> <db>.<bucket>: <owner> owns <n> of the 8192 slots this call must read and did not answer, so a partial result would look complete. Nothing was returned. Run 'nodes' to see <owner>; retry in a few seconds, or start its replacement with 'replace-node <owner> --with <owner>@<addr>'`},
 	},
 	CodeNoQuorum: {
-		CondNoQuorum: {KindCLI, `this node cannot see a majority of the cluster's <v> voters (<n> answered), so it refuses reads and writes: what it holds may be missing acknowledged writes. Run 'nodes' to see which voters are down, and retry when a majority answers`},
+		CondNoQuorum: {KindCLI, `this node cannot see a majority of the cluster's <v> voters (its last confirmed majority round was <age>), so it refuses reads and writes: what it holds may be missing acknowledged writes. Run 'nodes' to see which voters are down, and retry when a majority answers`},
 	},
 	CodeRFUnsupported: {
 		CondRFUnsupported: {KindCLI, `replication factor <rf> needs at least 3 voters, at least <rf> of them holding data; this cluster has <v> voters and <d> data members. Run 'nodes' to see the members, add a data node with 'join <node>@<addr>', or set 'alter database <db> { replication_factor: <n> }'`},
@@ -195,13 +241,17 @@ var refusalTexts = map[Code]map[Condition]conditionText{
 		// its fix: the two create texts name only the command that works, and only the
 		// condition that failed.
 		CondRFUnsupportedCreateVoters: {KindCLI, `replication factor <rf> needs at least 3 voters, and this cluster has <v>. Nothing was created. Run 'nodes' to see the members, add a voter with 'join <node>@<addr>', then re-run 'create database <db>'`},
-		// The alter that is refused changed nothing: the text names the one condition that failed
-		// (too few voters), the way to add a voter now (a witness) and the alter to run again.
+		CondRFUnsupportedCreateData:   {KindCLI, `replication factor <rf> needs at least <rf> data members, and this cluster has <d>. Nothing was created. Run 'nodes' to see the members, add a data node with 'join <node>@<addr>', then re-run 'create database <db>'`},
+		// An alter that is refused changed nothing, so it names the alter that works once the
+		// cluster has what the factor needs.
 		CondRFUnsupportedAlterVoters: {KindCLI, `replication factor <rf> needs at least 3 voters, and this cluster has <v>. Nothing was changed. Run 'nodes' to see the members. A witness is the way to add a voter now: it holds no data and is not held back by a database at replication factor 1. Start a node with cluster.witness: true (HOARDDB_CLUSTER_WITNESS=true), run 'join <node>@<addr> --key-id <key id>' with the key id it printed at start-up, then run 'alter database <db> { replication_factor: <n> }' again`},
-		CondRFUnsupportedCreateData:  {KindCLI, `replication factor <rf> needs at least <rf> data members, and this cluster has <d>. Nothing was created. Run 'nodes' to see the members, add a data node with 'join <node>@<addr>', then re-run 'create database <db>'`},
+		CondRFUnsupportedAlterData:   {KindCLI, `replication factor <rf> needs at least <rf> active data members, and this cluster has <d>. Nothing was changed. Run 'nodes' to see the members. A data node must exist for each copy, and a data node can join only while no database is at replication factor 1, so a cluster whose database keeps one copy cannot add a data node in place. Today the way to a second copy is to dump the database with hoarddb dump, create it again at the factor you want with 'create database <db> { replication_factor: <n> }' on a cluster that has <rf> data nodes, and restore it with hoarddb restore`},
 	},
 	CodeLeaseLapsed: {
 		CondLeaseLapsed: {KindCLI, `node <node> stopped serving reads and writes <lapsed_ms> ms ago because it could not renew its lease (step_down_ms <step_down_ms>). Nothing was written. Run 'nodes': the cluster elects an owner for the slot, then retry; 'show placement for <id> in <db>.<bucket>' names it`},
+		// The same refusal on a read: the figures are the same, and a read wrote nothing
+		// (BUG-0787).
+		CondLeaseLapsedRead: {KindCLI, `node <node> stopped serving reads and writes <lapsed_ms> ms ago because it could not renew its lease (step_down_ms <step_down_ms>). Nothing was returned. Run 'nodes': the cluster elects an owner for the slot, then retry; 'show placement for <id> in <db>.<bucket>' names it`},
 	},
 	CodeEpochFenced: {
 		CondEpochFenced: {KindInternal, `refused <kind> from <node> at epoch <e>: this node is at epoch <e_seen>`},
@@ -216,7 +266,7 @@ var refusalTexts = map[Code]map[Condition]conditionText{
 		CondStateMoved: {KindCLI, `refused: the cluster state moved to state_seq <n> while this command was built on <m>. Nothing was changed. Re-run it ('nodes' prints the current state_seq)`},
 	},
 	CodeConflict: {
-		// A SEEDED or RETIRE built for an earlier life of a member: a replace or a return cleared that
+		// A SEEDED or RETIRE built for an earlier life of a member (BUG-0970): a replace or a return cleared that
 		// life's bits, and the report would set them again. The reporter reads its records again by itself.
 		CondStaleSeedReport: {KindCLI, `seed report of <node> was built for incarnation <got> and <node> is at incarnation <committed> now, so it describes a life this cluster no longer counts and changed no bits. Nothing was changed. The node reports again from the pairs it holds now, so no action is needed; run 'nodes' to see its incarnation, and 'status seeding' on the node to follow the report`},
 		CondConflict:        {KindCLI, `node "<node>" is still <state> at epoch <e>, so a replacement cannot take its identity: two nodes writing as <node> would both own its slots. Stop it and wait for it to be declared down ('nodes' shows the state), then 'replace-node <node> --with <node>@<addr>'`},
@@ -235,15 +285,26 @@ var refusalTexts = map[Code]map[Condition]conditionText{
 		// dropped the entry, or the bucket was dropped meanwhile): it still carries both versions
 		// and says what to do, and names no id because an id is not something a developer typed.
 		CondSchemaNotCurrentUnnamed: {KindNone, `a bucket this operation addressed is not writable: its declaration is at schema version <d> and the database's schema_version is <s>, so a field may have been added, retired or removed since it was read and this operation would use the wrong ones. Nothing was written. This node cannot name the bucket now, which usually means it was dropped; list your database's buckets with show buckets, check the one you wrote to with describe bucket, and send the operation again`},
+		// A forwarded read whose field the owner's declaration does not hold: the sender's copy of
+		// the declaration is older than the owner's, so the read was not answered and sending it
+		// again once the owner's copy is fetched answers it (BUG-0789).
+		CondSchemaNotCurrentRead: {KindCLI, `<db>.<bucket> changed while this read was on its way: the copy of the declaration this node holds does not declare the field the read names, because the copy the sender has is older. Nothing was returned. Send the read again: this node refreshes its copy of the declaration by itself, and the retry is answered; 'describe bucket <bucket> in <db>' shows the fields in force`},
+		// The owner re-admitted the request MaxReAdmissions times and each time another alter or
+		// drop in the database had moved schema_version again, while the request's own bucket
+		// never changed. A retry is the fix, so the text says so and blames no table.
+		CondSchemaKeptMoving: {KindCLI, `<db>.<bucket> was not served: other buckets of database "<db>" were altered or dropped while this request waited, <n> times in a row, and this node re-read the declaration of <bucket> each time (the database's schema_version is now <s>). Nothing was changed, and <bucket> itself did not change, so it is safe to send the same request again. Run 'describe bucket <bucket> in <db>' to see its fields`},
 		// The ring handler's own refusal of a write built on a declaration the bucket has since left
 		// behind: the client learns the bucket again and sends the write once more.
 		CondClientDeclarationStale: {KindCLI, `<db>.<bucket> changed after this client read it: the client holds declaration version <d> and the table in force is version <s>, so a field may have been added or retired and this write might use the wrong ones. Nothing was written. Read the bucket again and send the write once more, which the hoardDB drivers do by themselves: 'describe bucket <bucket> in <db>' shows the fields in force`},
 	},
 	CodeBucketDropping: {
-		CondBucketDropping: {KindCLI, `bucket "<bucket>" in database "<db>" is being dropped (<n> of 8192 slots swept), and a dropping bucket accepts no reads or writes. Run 'show buckets in <db>' to watch it leave the list; the name is free when the sweep finishes and the declaration is deleted`},
+		CondBucketDropping: {KindCLI, `bucket "<bucket>" in database "<db>" is being dropped: its slots are being swept, and a dropping bucket accepts no reads or writes. Run 'show buckets in <db>' to watch it leave the list; the name is free when the sweep finishes and the declaration is deleted`},
 	},
 	CodeDeclUnavailable: {
 		CondDeclUnavailable: {KindCLI, `cannot read the declaration of bucket "<bucket>" in database "<db>": the node that stores it did not answer in time (it may be busy, or down), and this node holds no cached declaration for that name. Nothing was written. Run 'nodes': if every member is active, run 'status' on each node: Serving: ok means the read was only slow, so send the write again; a member that is not active is the one to bring back`},
+		// It blames nobody: the holder may be busy, or its answers lost on the way (BUG-0770), and a
+		// copy of the slot is not read instead because it cannot be proved current (BUG-1042).
+		CondDeclHolderSilent: {KindCLI, `cannot read <what> in database "<db>": it is stored on <holder>, in _buckets slot <slot>, and <holder> did not answer the read this node sent it in time (<cause>): it may be busy, or its answers may not be reaching this node. This node holds no cached copy. Nothing was written. Run 'nodes': if <holder> is active, run 'status' on <holder>: Serving: ok means the read was only slow or lost on the way, so send the request again; if <holder> is not active, it is the one to bring back`},
 	},
 	CodeBucketExists: {
 		CondBucketExists: {KindCLI, `bucket "<bucket>" already exists in database "<db>" with id <id16>, state <state>. Run 'show buckets in <db>' to see it, or 'describe bucket <bucket> in <db>' to see its fields and the version it was created with; if the field table differs, this retry is old — re-read the declaration before trying again`},

@@ -870,6 +870,12 @@ var transcribedDocuments = map[string][]wireMember{
 		{"expire_pending", "int64", true, false, "", ""},
 		{"expire_pending_more", "bool", true, false, "", ""},
 	},
+	"adminCatchUpDoc": {
+		{"pairs_behind", "int64", false, false, "", ""},
+		{"held", "int64", false, false, "", ""},
+		{"seeding", "int64", false, false, "", ""},
+		{"checked", "bool", false, false, "", ""},
+	},
 	"adminCreateBucketDoc": {
 		{"cmd", "string", false, false, "", ""},
 		{"database", "string", false, false, "", ""},
@@ -1006,6 +1012,7 @@ var transcribedDocuments = map[string][]wireMember{
 		{"cluster_identity", "string", true, false, "", ""},
 		{"cluster_version", "int32", true, false, "", ""},
 		{"password_key", "string", true, false, "", ""},
+		{"catch_up", "document", true, false, "", "adminCatchUpDoc"},
 		{"host", "document", true, false, "", "adminHostDoc"},
 	},
 	"adminNodeRequestDoc": {
