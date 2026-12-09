@@ -181,7 +181,9 @@ type adminForm struct {
 	DropExpire     bool                `json:"drop_expire"`
 	Slot           *int32              `json:"slot"`
 	Anyway         bool                `json:"anyway"`
+	Confirm        string              `json:"confirm"`
 	ExpectBucketID uint64              `json:"expect_bucket_id"`
+	To             int32               `json:"to"`
 	Limit          *int32              `json:"limit"`
 	CursorHex      string              `json:"cursor_hex"`
 	NodeID         string              `json:"node_id"`
@@ -593,7 +595,7 @@ func (f adminForm) ringAdmin() (ringwire.RingAdminRequest, error) {
 		Cmd: f.Cmd, Database: f.Database, Name: f.Name, Bucket: f.Bucket, RF: f.RF, Storage: f.Storage,
 		Fields: adminFieldsOf(f.Fields), Aggregates: aggregateDeclsOf(f.Aggregates), Add: adminFieldsOf(f.Add), Drop: f.Drop,
 		ExpireField: f.ExpireField, ExpirePaths: f.ExpirePaths, DropExpire: f.DropExpire, Slot: f.Slot, Anyway: f.Anyway,
-		ExpectBucketID: f.ExpectBucketID, Limit: f.Limit, Cursor: cursor,
+		Confirm: f.Confirm, ExpectBucketID: f.ExpectBucketID, To: f.To, Limit: f.Limit, Cursor: cursor,
 		NodeID: f.NodeID, DataAddr: f.DataAddr, Witness: f.Witness, AcceptLoss: f.AcceptLoss, KeyID: f.KeyID,
 	}
 	if f.User != nil {

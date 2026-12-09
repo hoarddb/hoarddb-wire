@@ -87,8 +87,8 @@ admin/create-bucket-every-member	{Cmd:"create_bucket" Database:"app" Name:"User"
 admin/alter-bucket-add-drop	{Cmd:"alter_bucket" Database:"app" Bucket:"User" Add:[{Name:"Age" Type:"int"} {Name:"Editor" Type:"string" Of:"User"}] Drop:["Born"]}
 admin/alter-bucket-set-expire	{Cmd:"alter_bucket" Database:"app" Bucket:"User" Add:[] Drop:[] ExpireField:"Born"}
 admin/alter-bucket-drop-expire	{Cmd:"alter_bucket" Database:"app" Bucket:"User" Add:[] Drop:[] DropExpire:true}
-admin/drop-bucket	{Cmd:"drop_bucket" Database:"app" Bucket:"User"}
-admin/drop-bucket-expect-id	{Cmd:"drop_bucket" Database:"app" Bucket:"User" ExpectBucketID:2254663609795936277}
+admin/drop-bucket	{Cmd:"drop_bucket" Database:"app" Bucket:"User" Confirm:"User"}
+admin/drop-bucket-expect-id	{Cmd:"drop_bucket" Database:"app" Bucket:"User" ExpectBucketID:2254663609795936277 Confirm:"User"}
 admin/describe-bucket	{Cmd:"describe_bucket" Database:"app" Bucket:"User"}
 admin/show-buckets	{Cmd:"show_buckets" Database:"app"}
 admin/show-buckets-page	{Cmd:"show_buckets" Database:"app" Limit:&50 Cursor:x'010203'}
@@ -103,6 +103,9 @@ admin/promote	{Cmd:"promote" NodeID:"node-b"}
 admin/leave	{Cmd:"leave" NodeID:"node-b"}
 admin/remove-node	{Cmd:"remove_node" NodeID:"node-b"}
 admin/replace-node	{Cmd:"replace_node" NodeID:"node-b" DataAddr:"node-c.example:4433"}
+admin/upgrade-status	{Cmd:"upgrade_status"}
+admin/finalize	{Cmd:"finalize" To:8}
+admin/remove-node-accept-loss	{Cmd:"remove_node" NodeID:"node-b" AcceptLoss:true}
 admin/seeding-status	{Cmd:"seeding_status"}
 admin/seeding-status-every-member	{Cmd:"seeding_status" Database:"app" Slot:&5 Limit:&50 Cursor:x'010203'}
 admin/seeding-retry	{Cmd:"seeding_retry" Database:"app" Slot:&5}

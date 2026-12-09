@@ -135,6 +135,8 @@ var specConditions = []specCondition{
 	{CodeSchemaNotCurrent, CondSchemaKeptMoving, KindCLI},
 	{CodeUnavailable, CondForwardWriteUnreachable, KindCLI},
 	{CodeUnavailable, CondForwardReadUnreachable, KindCLI},
+	{CodeUnavailable, CondForwardWriteTimedOut, KindCLI},
+	{CodeUnavailable, CondForwardReadTimedOut, KindCLI},
 	{CodeRFUnsupported, CondRFUnsupportedCreateVoters, KindCLI},
 	{CodeRFUnsupported, CondRFUnsupportedCreateData, KindCLI},
 	// The conditions the driver's copy of the table lacked until it was

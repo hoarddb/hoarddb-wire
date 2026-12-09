@@ -130,3 +130,9 @@ this node forwarded the write to n1, which owns its slot, and could not reach n1
 == UNAVAILABLE (forwarded read, owner unreachable) 0x06 exit=8
 this node forwarded the read to n1, which owns its slot, and could not reach n1 (the connection failed, or n1 is in backoff after a recent failure). Nothing was changed. Run 'nodes' to see n1, then retry in a few seconds
 
+== UNAVAILABLE (forwarded write, timed out) 0x06 exit=8
+this node forwarded the write to n1, which owns its slot, and the forward timed out: the request's time ran out before n1 answered. Whether the write was applied is UNKNOWN: n1 may have applied it, or may still apply it. Run 'nodes' to see n1, then read the document back, or retry with the same request id, which is safe
+
+== UNAVAILABLE (forwarded read, timed out) 0x06 exit=8
+this node forwarded the read to n1, which owns its slot, and the forward timed out: the request's time ran out before n1 answered. Nothing was changed. Run 'nodes' to see n1, then retry in a few seconds
+

@@ -142,6 +142,10 @@ type RingAdminRequest struct {
 	// ExpectBucketID, when not zero, is the id of the bucket a drop_bucket means: a bucket under
 	// that name with another id is refused and left alone.
 	ExpectBucketID uint64
+	// Confirm is the name a drop_bucket repeats: it must equal Bucket byte for byte. Only
+	// drop_bucket takes it; the codec writes it right after the bucket and refuses a request
+	// whose Confirm is empty or another name.
+	Confirm string
 	// Limit is the page size of a listing; nil leaves it out and asks for the default.
 	Limit *int32
 	// Cursor is the opaque resume point of the previous page of the same listing.
@@ -151,9 +155,9 @@ type RingAdminRequest struct {
 	// for every other command.
 	NodeID, DataAddr string
 	Witness          bool
-	// AcceptLoss is replace_node's accept_loss (the CLI's --accept-loss): replace the node even
-	// though it held the only copy of some pairs, whose documents are then lost. Only replace_node
-	// takes it, and it is left off the wire when false.
+	// AcceptLoss is the accept_loss of replace_node and remove_node (the CLI's --accept-loss): act on
+	// the node even though it held the only copy of some pairs, whose documents are then lost. Only
+	// those two take it, and it is left off the wire when false.
 	AcceptLoss bool
 	// KeyID is the key_id of join and replace_node (the CLI's --key-id): the key id the node printed
 	// on its start-up line. It is left off the wire when empty; the v1.2 server's leader refuses a
@@ -163,6 +167,8 @@ type RingAdminRequest struct {
 	// grant_role, revoke_role, show_users, describe_user); show_users takes none, and every other
 	// command sets none.
 	User *RingUserRequest
+	// To is the cluster version a finalize moves to (1 to 255); zero for every other command.
+	To int32
 }
 
 // The wire documents. Member order is the spec's table and is the canonical layout.
@@ -234,6 +240,7 @@ type adminDropDoc struct {
 	Cmd            string `bson:"cmd"`
 	Database       string `bson:"database"`
 	Bucket         string `bson:"bucket"`
+	Confirm        string `bson:"confirm"`
 	ExpectBucketID string `bson:"expect_bucket_id,omitempty"`
 }
 
@@ -274,6 +281,8 @@ var adminCommandChecks = []adminCommandCheck{
 	{AdminSeedingStatus, checkSeedingRequest},
 	{AdminSeedingRetry, checkSeedingRequest},
 	{AdminSeedingForget, checkSeedingRequest},
+	{AdminUpgradeStatus, checkUpgradeRequest},
+	{AdminFinalize, checkUpgradeRequest},
 	{AdminJoin, checkMembershipRequest},
 	{AdminPromote, checkMembershipRequest},
 	{AdminLeave, checkMembershipRequest},
@@ -441,9 +450,9 @@ func adminStray(req RingAdminRequest, takes string) error {
 		"database": req.Database != "", "name": req.Name != "", "bucket": req.Bucket != "", "rf": req.RF != nil, "storage": req.Storage != "",
 		"fields": req.Fields != nil, "aggregates": len(req.Aggregates) > 0, "limit": req.Limit != nil, "cursor": len(req.Cursor) != 0,
 		"expire_field": req.ExpireField != "", "expire_paths": req.ExpirePaths != nil, "drop_expire": req.DropExpire,
-		"add": req.Add != nil, "drop": req.Drop != nil, "expect_bucket_id": req.ExpectBucketID != 0, "slot": req.Slot != nil, "anyway": req.Anyway,
+		"add": req.Add != nil, "drop": req.Drop != nil, "expect_bucket_id": req.ExpectBucketID != 0, "confirm": req.Confirm != "", "slot": req.Slot != nil, "anyway": req.Anyway, "to": req.To != 0,
 	}
-	for _, member := range []string{"database", "name", "bucket", "rf", "storage", "fields", "aggregates", "add", "drop", "expire_field", "expire_paths", "drop_expire", "slot", "anyway", "limit", "cursor", "expect_bucket_id"} {
+	for _, member := range []string{"database", "name", "bucket", "rf", "storage", "fields", "aggregates", "add", "drop", "expire_field", "expire_paths", "drop_expire", "slot", "anyway", "to", "limit", "cursor", "expect_bucket_id", "confirm"} {
 		if set[member] && adminExpireMemberOf(req.Cmd, member) {
 			continue // create_bucket and alter_bucket take these; their own checks name which
 		}
@@ -513,7 +522,41 @@ func checkAdminDescribeBucket(req RingAdminRequest) error {
 }
 
 func checkAdminDropBucket(req RingAdminRequest) error {
-	return checkAdminBucketMembers(req, "database bucket expect_bucket_id")
+	if err := checkAdminBucketMembers(req, "database bucket confirm expect_bucket_id"); err != nil {
+		return err
+	}
+	return checkDropConfirm(req)
+}
+
+// dropConfirmEcho is how a refusal prints the confirm it received: ASCII-escaped so two
+// names that look alike on a screen print differently, and cut to 64 bytes on a rune
+// boundary with its full length after it, because a confirm is bounded by the request body
+// and not by the name limit.
+func dropConfirmEcho(confirm string) string {
+	const echoed = 64
+	if len(confirm) <= echoed {
+		return strconv.QuoteToASCII(confirm)
+	}
+	cut := echoed
+	for cut > 0 && !utf8.RuneStart(confirm[cut]) {
+		cut--
+	}
+	return strconv.QuoteToASCII(confirm[:cut]) + "... (" + strconv.Itoa(len(confirm)) + " bytes)"
+}
+
+// checkDropConfirm refuses a drop_bucket whose confirm is empty or is not the bucket's name
+// byte for byte. It runs in the codec so no serve path can skip it, and before any grant is
+// asked about, so the refusal reveals nothing about the database.
+func checkDropConfirm(req RingAdminRequest) error {
+	bucket := strconv.QuoteToASCII(req.Bucket)
+	if req.Confirm == "" {
+		return Refusal("drop_bucket: confirm is missing. A drop repeats the name it drops: send confirm %s along with bucket %s. Nothing was dropped", bucket, bucket)
+	}
+	if req.Confirm != req.Bucket {
+		return Refusal("drop_bucket: confirm is %s and the bucket is %s; send confirm %s to drop it, or check that %s is the bucket you mean. Nothing was dropped",
+			dropConfirmEcho(req.Confirm), bucket, bucket, bucket)
+	}
+	return nil
 }
 
 func checkAdminBucketMembers(req RingAdminRequest, takes string) error {
@@ -620,7 +663,7 @@ func adminDocOf(req RingAdminRequest) any {
 		return adminAlterDoc{Cmd: req.Cmd, Database: req.Database, Bucket: req.Bucket, Add: added, Drop: dropped,
 			ExpireField: req.ExpireField, DropExpire: req.DropExpire}
 	case AdminDropBucket:
-		doc := adminDropDoc{Cmd: req.Cmd, Database: req.Database, Bucket: req.Bucket}
+		doc := adminDropDoc{Cmd: req.Cmd, Database: req.Database, Bucket: req.Bucket, Confirm: req.Confirm}
 		if req.ExpectBucketID != 0 {
 			doc.ExpectBucketID = adminBucketIDText(req.ExpectBucketID)
 		}
@@ -637,6 +680,10 @@ func adminDocOf(req RingAdminRequest) any {
 		return membershipDocOf(req)
 	case AdminSeedingStatus, AdminSeedingRetry, AdminSeedingForget:
 		return seedingDocOf(req)
+	case AdminUpgradeStatus:
+		return adminNodeRequestDoc{Cmd: req.Cmd}
+	case AdminFinalize:
+		return adminFinalizeDoc{Cmd: req.Cmd, To: req.To}
 	}
 	return adminShowDoc{Cmd: req.Cmd, Database: req.Database, Limit: req.Limit, Cursor: req.Cursor}
 }
@@ -700,6 +747,9 @@ func DecodeRingAdmin(raw []byte) (RingAdminRequest, error) {
 		if isUserCmd(cmd) {
 			return RingAdminRequest{}, errUserLayout(cmd)
 		}
+		if flag := writtenAsDefault(cmd, raw); flag != "" {
+			return RingAdminRequest{}, Refusal("a %s request writes %s as false. %s is absent unless it is true. Remove %s", cmd, flag, flag, flag)
+		}
 		return RingAdminRequest{}, Refusal("a %s request does not have the canonical layout (members in order, none duplicated or extra, the stated types, absent rather than written as a default)", cmd)
 	}
 	return req, nil
@@ -751,7 +801,7 @@ func unpackAdmin(cmd string, raw []byte) (RingAdminRequest, error) {
 		if err := bson.Unmarshal(raw, &doc); err != nil {
 			return bad(err)
 		}
-		req := RingAdminRequest{Cmd: cmd, Database: doc.Database, Bucket: doc.Bucket}
+		req := RingAdminRequest{Cmd: cmd, Database: doc.Database, Bucket: doc.Bucket, Confirm: doc.Confirm}
 		if doc.ExpectBucketID != "" {
 			id, err := parseAdminBucketID(doc.ExpectBucketID)
 			if err != nil {
@@ -799,6 +849,8 @@ func unpackAdmin(cmd string, raw []byte) (RingAdminRequest, error) {
 		return unpackMembershipRequest(cmd, raw)
 	case AdminSeedingStatus, AdminSeedingRetry, AdminSeedingForget:
 		return unpackSeedingRequest(cmd, raw)
+	case AdminUpgradeStatus, AdminFinalize:
+		return unpackUpgradeRequest(cmd, raw)
 	case AdminCreateUser, AdminAlterUser, AdminDropUser, AdminGrantRole, AdminRevokeRole, AdminShowUsers, AdminDescribeUser:
 		return unpackUserRequest(cmd, raw)
 	}
@@ -892,6 +944,8 @@ type RingAdminReply struct {
 	Node *RingAdminNode
 	// Seeding answers the three seeding commands and is nil for every other command.
 	Seeding *RingAdminSeeding
+	// Upgrade answers upgrade_status and is nil for every other command.
+	Upgrade *RingAdminUpgrade
 	// Users answers the seven user commands and is nil for every other command.
 	Users *RingAdminUsers
 }
@@ -1027,8 +1081,11 @@ func checkRingAdminReply(reply RingAdminReply) error {
 	if reply.Node != nil && reply.Cmd != AdminDescribeNode {
 		return Refusal("a %s reply holds no node, which only a describe_node reply answers with", reply.Cmd)
 	}
-	if reply.Membership != nil && !isMembershipCmd(reply.Cmd) {
-		return Refusal("a %s reply holds no membership member, which only the membership commands answer with", reply.Cmd)
+	if reply.Membership != nil && !isMembershipCmd(reply.Cmd) && reply.Cmd != AdminFinalize {
+		return Refusal("a %s reply holds no membership member, which only the membership commands and finalize answer with", reply.Cmd)
+	}
+	if reply.Upgrade != nil && reply.Cmd != AdminUpgradeStatus {
+		return Refusal("a %s reply holds no upgrade member, which only an upgrade_status reply answers with", reply.Cmd)
 	}
 	if reply.Seeding != nil && !isSeedingCmd(reply.Cmd) {
 		return Refusal("a %s reply holds no seeding member, which only the seeding commands answer with", reply.Cmd)
@@ -1039,7 +1096,9 @@ func checkRingAdminReply(reply RingAdminReply) error {
 	switch reply.Cmd {
 	case AdminCreateUser, AdminAlterUser, AdminDropUser, AdminGrantRole, AdminRevokeRole, AdminShowUsers, AdminDescribeUser:
 		return checkUserReply(reply, reply.Node == nil && reply.Membership == nil && reply.Seeding == nil && zeroBucket && zeroList && zeroDatabase && zeroDatabaseList)
-	case AdminJoin, AdminPromote, AdminLeave, AdminRemoveNode, AdminReplaceNode:
+	case AdminUpgradeStatus:
+		return checkUpgradeReply(reply, reply.Node == nil && reply.Membership == nil && reply.Seeding == nil && reply.Users == nil && zeroBucket && zeroList && zeroDatabase && zeroDatabaseList)
+	case AdminJoin, AdminPromote, AdminLeave, AdminRemoveNode, AdminReplaceNode, AdminFinalize:
 		return checkMembershipReply(reply, reply.Node == nil && reply.Seeding == nil && zeroBucket && zeroList && zeroDatabase && zeroDatabaseList)
 	case AdminSeedingStatus, AdminSeedingRetry, AdminSeedingForget:
 		if reply.Seeding == nil {
@@ -1202,7 +1261,9 @@ func adminReplyDocOf(reply RingAdminReply) any {
 		return adminNodeReplyDocOf(reply)
 	case AdminAlterDatabase:
 		return adminAlterDatabaseReplyDoc{Cmd: reply.Cmd, DatabaseID: reply.DatabaseID, RF: reply.RF, WasRF: reply.WasRF, CopiesReady: reply.CopiesReady, CopiesTotal: reply.CopiesTotal}
-	case AdminJoin, AdminPromote, AdminLeave, AdminRemoveNode, AdminReplaceNode:
+	case AdminUpgradeStatus:
+		return upgradeReplyDocOf(reply.Upgrade)
+	case AdminJoin, AdminPromote, AdminLeave, AdminRemoveNode, AdminReplaceNode, AdminFinalize:
 		return adminMemberReplyDoc{Cmd: reply.Cmd, Epoch: reply.Membership.Epoch, StateSeq: reply.Membership.StateSeq, Result: reply.Membership.Result}
 	case AdminSeedingStatus, AdminSeedingRetry, AdminSeedingForget:
 		return seedingReplyDocOf(reply.Cmd, reply.Seeding)
@@ -1340,7 +1401,9 @@ func unpackAdminReply(cmd string, raw []byte) (RingAdminReply, error) {
 	switch cmd {
 	case AdminCreateUser, AdminAlterUser, AdminDropUser, AdminGrantRole, AdminRevokeRole, AdminShowUsers, AdminDescribeUser:
 		return unpackUserReply(cmd, raw)
-	case AdminJoin, AdminPromote, AdminLeave, AdminRemoveNode, AdminReplaceNode:
+	case AdminUpgradeStatus:
+		return unpackUpgradeReply(raw)
+	case AdminJoin, AdminPromote, AdminLeave, AdminRemoveNode, AdminReplaceNode, AdminFinalize:
 		return unpackMembershipReply(cmd, raw)
 	case AdminSeedingStatus, AdminSeedingRetry, AdminSeedingForget:
 		return unpackSeedingReply(cmd, raw)
@@ -1492,4 +1555,20 @@ func adminExpireMemberOf(cmd, member string) bool {
 		return cmd == AdminAlterBucket
 	}
 	return false
+}
+
+// writtenAsDefault names the membership flag a request wrote as false, which the wire leaves
+// absent: "" when it wrote none, so the generic layout refusal speaks.
+func writtenAsDefault(cmd string, raw []byte) string {
+	if !isMembershipCmd(cmd) {
+		return ""
+	}
+	for _, flag := range []string{"witness", "accept_loss"} {
+		if value, err := bson.Raw(raw).LookupErr(flag); err == nil {
+			if set, isBool := value.BooleanOK(); isBool && !set {
+				return flag
+			}
+		}
+	}
+	return ""
 }

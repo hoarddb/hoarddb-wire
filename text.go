@@ -70,6 +70,8 @@ const (
 	CondSeedHeld
 	CondForwardWriteUnreachable
 	CondForwardReadUnreachable
+	CondForwardWriteTimedOut
+	CondForwardReadTimedOut
 	CondRFUnsupportedCreateVoters
 	CondRFUnsupportedCreateData
 	CondSeedHeldOnlyCopy
@@ -199,6 +201,8 @@ var refusalTexts = map[Code]map[Condition]conditionText{
 		CondPoisonedLog:             {KindCLI, `writes to "<db>.<bucket>" are paused on <node>: the write at position <epoch>:<seq> could not be appended to the retained log (<cause>). Nothing was acknowledged and no position was consumed; the slot resumes after the node restarts and replays. Run 'show replication for <db>.<bucket> slot <slot>' to list the paused slots, and 'nodes' to see the node`},
 		CondDeclarationWriteFailed:  {KindCLI, `<op> <db>.<bucket>: the declaration write was confirmed by <c> of <rf> copies, and a declaration must be durable on every copy that is ready to serve it before a schema change is published, so the change was not committed and nothing was altered. Nothing was changed. Retry in a few seconds; 'show replication for <db>._buckets slot <slot>' lists the copies that are behind and 'nodes' shows whether they are down, and a database whose replication factor is above the copies that can be ready is set back with 'alter database <db> { replication_factor: <n> }'`},
 		CondForwardWriteUnreachable: {KindCLI, `this node forwarded the write to <owner>, which owns its slot, and could not reach <owner> (the connection failed, or <owner> is in backoff after a recent failure). Whether the write was applied is UNKNOWN: <owner> may have applied it before the connection broke. Run 'nodes' to see <owner>, then retry with the same request id, which is safe`},
+		CondForwardWriteTimedOut:    {KindCLI, `this node forwarded the write to <owner>, which owns its slot, and the forward timed out: the request's time ran out before <owner> answered. Whether the write was applied is UNKNOWN: <owner> may have applied it, or may still apply it. Run 'nodes' to see <owner>, then read the document back, or retry with the same request id, which is safe`},
+		CondForwardReadTimedOut:     {KindCLI, `this node forwarded the read to <owner>, which owns its slot, and the forward timed out: the request's time ran out before <owner> answered. Nothing was changed. Run 'nodes' to see <owner>, then retry in a few seconds`},
 		CondForwardReadUnreachable:  {KindCLI, `this node forwarded the read to <owner>, which owns its slot, and could not reach <owner> (the connection failed, or <owner> is in backoff after a recent failure). Nothing was changed. Run 'nodes' to see <owner>, then retry in a few seconds`},
 		// Node to node, and shown to an operator in a handoff, catch-up or seeding status line: a
 		// pair whose boot replay has not finished holds acknowledged writes above its applied

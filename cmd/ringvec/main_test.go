@@ -244,12 +244,12 @@ var inputRows = []inputRow{
 	},
 	{
 		name:   "admin/drop-bucket",
-		input:  `{"opcode":221,"admin":{"cmd":"drop_bucket","database":"app","bucket":"User"}}`,
+		input:  `{"opcode":221,"admin":{"cmd":"drop_bucket","database":"app","bucket":"User","confirm":"User"}}`,
 		oracle: oracleRow{file: "golden", row: "admin/drop-bucket"},
 	},
 	{
 		name: "admin/drop-bucket-expect-id",
-		input: `{"opcode":221,"admin":{"cmd":"drop_bucket","database":"app","bucket":"User",
+		input: `{"opcode":221,"admin":{"cmd":"drop_bucket","database":"app","bucket":"User","confirm":"User",
 			"expect_bucket_id":2254663609795936277}}`,
 		oracle: oracleRow{file: "golden", row: "admin/drop-bucket-expect-id"},
 	},
@@ -380,6 +380,21 @@ var inputRows = []inputRow{
 		name:   "admin/remove-node",
 		input:  `{"opcode":221,"admin":{"cmd":"remove_node","node_id":"node-b"}}`,
 		oracle: oracleRow{file: "golden", row: "admin/remove-node"},
+	},
+	{
+		name:   "admin/upgrade-status",
+		input:  `{"opcode":221,"admin":{"cmd":"upgrade_status"}}`,
+		oracle: oracleRow{file: "golden", row: "admin/upgrade-status"},
+	},
+	{
+		name:   "admin/finalize",
+		input:  `{"opcode":221,"admin":{"cmd":"finalize","to":8}}`,
+		oracle: oracleRow{file: "golden", row: "admin/finalize"},
+	},
+	{
+		name:   "admin/remove-node-accept-loss",
+		input:  `{"opcode":221,"admin":{"cmd":"remove_node","node_id":"node-b","accept_loss":true}}`,
+		oracle: oracleRow{file: "golden", row: "admin/remove-node-accept-loss"},
 	},
 	{
 		name: "admin/replace-node",
@@ -562,6 +577,8 @@ var adminCommandRows = map[string]string{
 	"seeding_status":    "admin/seeding-status-every-member",
 	"seeding_retry":     "admin/seeding-retry",
 	"seeding_forget":    "admin/seeding-forget-anyway",
+	"upgrade_status":    "admin/upgrade-status",
+	"finalize":          "admin/finalize",
 }
 
 func TestRingvecEncodesEveryAdminCommand(t *testing.T) {

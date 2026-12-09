@@ -926,6 +926,7 @@ var transcribedDocuments = map[string][]wireMember{
 		{"cmd", "string", false, false, "", ""},
 		{"database", "string", false, false, "", ""},
 		{"bucket", "string", false, false, "", ""},
+		{"confirm", "string", false, false, "", ""},
 		{"expect_bucket_id", "string", true, false, "", ""},
 	},
 	"adminDropReplyDoc": {
@@ -980,6 +981,33 @@ var transcribedDocuments = map[string][]wireMember{
 	"adminMemberNodeDoc": {
 		{"cmd", "string", false, false, "", ""},
 		{"node_id", "string", false, false, "", ""},
+	},
+	"adminFinalizeDoc": {
+		{"cmd", "string", false, false, "", ""},
+		{"to", "int32", false, false, "", ""},
+	},
+	"adminMemberRemoveDoc": {
+		{"cmd", "string", false, false, "", ""},
+		{"node_id", "string", false, false, "", ""},
+		{"accept_loss", "bool", true, false, "", ""},
+	},
+	"adminUpgradeMemberDoc": {
+		{"node_id", "string", false, false, "", ""},
+		{"build", "string", false, false, "", ""},
+		{"min", "int32", false, false, "", ""},
+		{"max", "int32", false, false, "", ""},
+		{"ready", "bool", false, false, "", ""},
+		{"reason", "string", false, false, "", ""},
+	},
+	"adminUpgradeReplyDoc": {
+		{"cmd", "string", false, false, "", ""},
+		{"cluster_version", "int32", false, false, "", ""},
+		{"next_version", "int32", true, false, "", ""},
+		{"common_version", "int32", true, false, "", ""},
+		{"omitted", "int32", false, false, "", ""},
+		{"ready", "int32", false, false, "", ""},
+		{"total", "int32", false, false, "", ""},
+		{"members", "array", false, true, "document", "adminUpgradeMemberDoc"},
 	},
 	"adminMemberReplaceDoc": {
 		{"cmd", "string", false, false, "", ""},

@@ -308,6 +308,7 @@ func currentRingConstants(sourceDir string) (ringConstants, error) {
 				{"AdminRemoveNode", ringwire.AdminRemoveNode}, {"AdminReplaceNode", ringwire.AdminReplaceNode},
 				{"AdminSeedingStatus", ringwire.AdminSeedingStatus}, {"AdminSeedingRetry", ringwire.AdminSeedingRetry},
 				{"AdminSeedingForget", ringwire.AdminSeedingForget},
+				{"AdminUpgradeStatus", ringwire.AdminUpgradeStatus}, {"AdminFinalize", ringwire.AdminFinalize},
 				{"AdminCreateUser", ringwire.AdminCreateUser}, {"AdminAlterUser", ringwire.AdminAlterUser},
 				{"AdminDropUser", ringwire.AdminDropUser}, {"AdminGrantRole", ringwire.AdminGrantRole},
 				{"AdminRevokeRole", ringwire.AdminRevokeRole}, {"AdminShowUsers", ringwire.AdminShowUsers},

@@ -44,7 +44,7 @@ const (
 	// sgRowsSHA256 is the sha256 of the structural rows (every line that is not a comment,
 	// each with its newline). The server pins its own copy of the rows to the same sum, so
 	// the two files cannot drift apart.
-	sgRowsSHA256 = "f7140bfcaa62fae75abd7df66497f8a607ca9735997bef9d785c9b3f83be5cd6"
+	sgRowsSHA256 = "b3e94363f35ee45b35338daba15fc0167abec42fc53c4784ec5afc8e788ac912"
 	// sgLongValue is the length past which a decoded value is recorded as its sha256.
 	sgLongValue = 1024
 )

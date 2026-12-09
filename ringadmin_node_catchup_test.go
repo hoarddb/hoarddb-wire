@@ -15,9 +15,6 @@
 package ringwire
 
 import (
-	"encoding/hex"
-	"encoding/json"
-	"os"
 	"testing"
 
 	"github.com/hoarddb/hoarddb-bson/bson"
@@ -107,48 +104,25 @@ func TestDecodeRingAdminReplyDescribeNodeRefusesACatchUpTheServerNeverSends(t *t
 	}
 }
 
-// TestTheCatchingUpVectorRowDecodes: the shared corpus pins one describe_node of a member that is
-// catching up, written by the server's own encoder. This module reads all of it and writes the same bytes.
-func TestTheCatchingUpVectorRowDecodes(t *testing.T) {
-	const name = "ring admin: describe a member that is catching up"
-	text, err := os.ReadFile("testdata/driver-vectors/v1.json")
+// TestTheCatchingUpReplyRoundTrips: a describe_node of a member that is catching up decodes with
+// its catch_up and encodes back to the same bytes. The shared corpus once pinned this reply as a
+// hand-added row, "ring admin: describe a member that is catching up"; the server's generator
+// never wrote it, so the first regeneration dropped it, and the bytes are built here instead.
+func TestTheCatchingUpReplyRoundTrips(t *testing.T) {
+	raw := nodeReplyOnTheWire(t, bson.E{Key: "cluster_version", Value: int32(4)}, bson.E{Key: "password_key", Value: "held"},
+		catchUpMember(5383, 2, 1, true), hostMember())
+	reply, err := DecodeRingAdminReply(raw)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("the reply was refused: %v", err)
 	}
-	var file struct {
-		Vectors []struct {
-			Name     string `json:"name"`
-			Response struct {
-				PayloadHex string `json:"payload_hex"`
-			} `json:"response"`
-		} `json:"vectors"`
+	if reply.Node == nil || reply.Node.CatchUp == nil {
+		t.Fatalf("the reply decoded without catch_up: %+v", reply.Node)
 	}
-	if err := json.Unmarshal(text, &file); err != nil {
-		t.Fatal(err)
+	if want := (RingAdminCatchUp{PairsBehind: 5383, Held: 2, Seeding: 1, Checked: true}); *reply.Node.CatchUp != want {
+		t.Fatalf("catch_up decoded to %+v, want %+v", *reply.Node.CatchUp, want)
 	}
-	for _, row := range file.Vectors {
-		if row.Name != name {
-			continue
-		}
-		raw, err := hex.DecodeString(row.Response.PayloadHex)
-		if err != nil {
-			t.Fatal(err)
-		}
-		reply, err := DecodeRingAdminReply(raw)
-		if err != nil {
-			t.Fatalf("the row's reply was refused: %v", err)
-		}
-		if reply.Node == nil || reply.Node.CatchUp == nil {
-			t.Fatalf("the row decoded without catch_up: %+v", reply.Node)
-		}
-		if want := (RingAdminCatchUp{PairsBehind: 5383, Held: 2, Seeding: 1, Checked: true}); *reply.Node.CatchUp != want {
-			t.Fatalf("the row's catch_up decoded to %+v, want %+v", *reply.Node.CatchUp, want)
-		}
-		again, err := EncodeRingAdminReply(reply)
-		if err != nil || string(again) != string(raw) {
-			t.Fatalf("the row does not re-encode to its own bytes: %v", err)
-		}
-		return
+	again, err := EncodeRingAdminReply(reply)
+	if err != nil || string(again) != string(raw) {
+		t.Fatalf("the reply does not re-encode to its own bytes: %v", err)
 	}
-	t.Fatalf("no vector named %q in the corpus", name)
 }
