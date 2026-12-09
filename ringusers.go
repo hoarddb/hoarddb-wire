@@ -26,8 +26,8 @@ import (
 	"github.com/hoarddb/hoarddb-bson/x/bsonx/bsoncore"
 )
 
-// This file is the codec of the seven user commands of RING_ADMIN, ported from the server's wire (cut-over
-// gap A1). Like the rest of the admin wire a body is accepted only
+// This file is the codec of the seven user commands of RING_ADMIN, ported from the server's wire (an earlier
+// step). Like the rest of the admin wire a body is accepted only
 // in its one canonical layout; the documents are written and read member by member here, not
 // through a struct, because whether a member is present carries meaning (an alter's credential,
 // enabled and roles; a fence) and a struct cannot tell absent from zero. A request never carries

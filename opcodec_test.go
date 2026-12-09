@@ -294,7 +294,7 @@ func TestOpcodecMutatedInputNeverPanicsAndAcceptedInputReEncodesIdentically(t *t
 }
 
 // TestAckAndReleaseCarryTheOwnersNow pins the amended layout of conventions
-// section 9.1: after the lease id, ACK and RELEASE end with now:8, stamped by
+// the wire conventions: after the lease id, ACK and RELEASE end with now:8, stamped by
 // the owner before the append, so a deadline is compared with the current
 // owner's clock and a replay reads the logged value.
 func TestAckAndReleaseCarryTheOwnersNow(t *testing.T) {

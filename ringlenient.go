@@ -23,7 +23,7 @@ import (
 	"github.com/hoarddb/hoarddb-bson/bson"
 )
 
-// Lenient reply decoding (cut-over gap A10). A reply is decoded strictly first: decode, check, re-encode,
+// Lenient reply decoding (by design). A reply is decoded strictly first: decode, check, re-encode,
 // compare the bytes. Only when that fails does the decoder look for top-level members it has no field for
 // anywhere, drop them, and run the strict path again on what is left. So every member the driver knows keeps
 // today's order, type, absence and value checks, and a newer server's new optional member no longer breaks

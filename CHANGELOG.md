@@ -1,6 +1,27 @@
 # Changelog
 
-## Unreleased (v0.4.0)
+## v0.5.0 (2026-12-09)
+
+### Added
+
+- **`RingAdminRequest.Durability` on `create_database` and `alter_database`.** `create_database` takes
+  `"durable"` or `"buffered"` (`AdminDurabilityDurable`, `AdminDurabilityBuffered`), written only when it is named,
+  after `storage`; a buffered database keeps one copy and answers a write before its log entry is fsynced. The
+  `create_database` and `describe_database` replies carry `Durability` after `storage` for a buffered database only,
+  so an empty one is durable. `alter_database` takes exactly one of `RF` and `Durability`, and `Durability` accepts
+  only `"durable"`; a request that names both or neither is refused before a frame is sent.
+- **`sync_database`: `AdminSyncDatabase`.** The request is `Database` and nothing else; the reply is `DatabaseID` and
+  `SyncedNodes`, the members that made their log durable. An `alter_database` that made a database durable answers
+  `Durability` `"durable"` and `SyncedNodes` after `copies_total`, and no other alter carries either. The codec
+  refuses a reply that names one without the other.
+- `RingAdminReply.SyncedNodes`, and `ringvec` takes `durability` in its admin form.
+
+### Changed
+
+- The codec now accepts the `durability` member the server writes for a buffered database; a build without it
+  refused a buffered create or describe reply as a layout it did not know.
+
+## v0.4.0 (released 2026-12-09)
 
 ### Added
 

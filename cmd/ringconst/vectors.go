@@ -29,7 +29,7 @@ const ringGroup = "ring"
 const opClusterProbe = 0x9A
 
 // The part of clients/testdata/driver-vectors/v1.json this tool reads. The normative description of
-// the file is clients/handbook/testing.md section 1.1; next's generator (hoardDB/cmd/gen-testvectors)
+// the file is clients/handbook/testing.md; next's generator (hoardDB/cmd/gen-testvectors)
 // writes it and this tool only reads it, so the members listed here are the ones the two files below
 // depend on and nothing else.
 

@@ -21,7 +21,7 @@ import (
 	"github.com/hoarddb/hoarddb-bson/bson"
 )
 
-// nodeReplyOnTheWire writes a describe_node reply the way a server of the cut-over release lays it out
+// nodeReplyOnTheWire writes a describe_node reply the way a current server lays it out
 // (hoardDB/cluster/wire/ringadmin_node.go:adminNodeReplyDoc: state_range, refused_peers, key_id,
 // cluster_identity, cluster_version, password_key, host), independent of this package's own encoder, so a
 // test of the decoder is not made to pass by an encoder that shares its mistake.

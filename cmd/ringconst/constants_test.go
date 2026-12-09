@@ -838,7 +838,17 @@ var transcribedDocuments = map[string][]wireMember{
 	"adminAlterDatabaseDoc": {
 		{"cmd", "string", false, false, "", ""},
 		{"database", "string", false, false, "", ""},
-		{"rf", "int32", false, false, "", ""},
+		{"rf", "int32", true, false, "", ""},
+		{"durability", "string", true, false, "", ""},
+	},
+	"adminSyncDatabaseDoc": {
+		{"cmd", "string", false, false, "", ""},
+		{"database", "string", false, false, "", ""},
+	},
+	"adminSyncDatabaseReplyDoc": {
+		{"cmd", "string", false, false, "", ""},
+		{"database_id", "int64", false, false, "", ""},
+		{"synced_nodes", "int32", false, false, "", ""},
 	},
 	"adminAlterDatabaseReplyDoc": {
 		{"cmd", "string", false, false, "", ""},
@@ -847,6 +857,8 @@ var transcribedDocuments = map[string][]wireMember{
 		{"was_rf", "int32", false, false, "", ""},
 		{"copies_ready", "int32", false, false, "", ""},
 		{"copies_total", "int32", false, false, "", ""},
+		{"durability", "string", true, false, "", ""},
+		{"synced_nodes", "int32", true, false, "", ""},
 	},
 	"adminAlterDoc": {
 		{"cmd", "string", false, false, "", ""},
@@ -890,12 +902,14 @@ var transcribedDocuments = map[string][]wireMember{
 		{"name", "string", false, false, "", ""},
 		{"rf", "int32", true, false, "", ""},
 		{"storage", "string", true, false, "", ""},
+		{"durability", "string", true, false, "", ""},
 	},
 	"adminDatabaseReplyDoc": {
 		{"cmd", "string", false, false, "", ""},
 		{"database_id", "int64", false, false, "", ""},
 		{"rf", "int32", false, false, "", ""},
 		{"storage", "string", false, false, "", ""},
+		{"durability", "string", true, false, "", ""},
 	},
 	"adminDatabasesReplyDoc": {
 		{"cmd", "string", false, false, "", ""},
@@ -909,6 +923,7 @@ var transcribedDocuments = map[string][]wireMember{
 		{"database_id", "int64", false, false, "", ""},
 		{"rf", "int32", false, false, "", ""},
 		{"storage", "string", false, false, "", ""},
+		{"durability", "string", true, false, "", ""},
 		{"buckets", "array", false, true, "document", "adminListedDoc"},
 		{"more", "bool", true, false, "", ""},
 		{"cursor", "binary", true, false, "", ""},

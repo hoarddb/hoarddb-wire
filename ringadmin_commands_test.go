@@ -55,6 +55,7 @@ func TestAdminCommandsAreTheCommandsRingAdminAccepts(t *testing.T) {
 		AdminRevokeRole:       u1Requests()[9],
 		AdminShowUsers:        u1Requests()[10],
 		AdminDescribeUser:     u1Requests()[11],
+		AdminSyncDatabase:     {Cmd: AdminSyncDatabase, Database: "app"},
 	}
 	commands := AdminCommands()
 	if len(commands) != len(requests) {

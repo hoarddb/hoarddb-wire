@@ -303,6 +303,7 @@ func currentRingConstants(sourceDir string) (ringConstants, error) {
 				{"AdminDescribeBucket", ringwire.AdminDescribeBucket}, {"AdminShowBuckets", ringwire.AdminShowBuckets},
 				{"AdminShowDatabases", ringwire.AdminShowDatabases}, {"AdminDescribeDatabase", ringwire.AdminDescribeDatabase},
 				{"AdminDescribeNode", ringwire.AdminDescribeNode}, {"AdminAlterDatabase", ringwire.AdminAlterDatabase},
+				{"AdminSyncDatabase", ringwire.AdminSyncDatabase},
 				{"AdminJoin", ringwire.AdminJoin},
 				{"AdminPromote", ringwire.AdminPromote}, {"AdminLeave", ringwire.AdminLeave},
 				{"AdminRemoveNode", ringwire.AdminRemoveNode}, {"AdminReplaceNode", ringwire.AdminReplaceNode},
@@ -316,6 +317,9 @@ func currentRingConstants(sourceDir string) (ringConstants, error) {
 			},
 			"storage": {
 				{"AdminStorageDisk", ringwire.AdminStorageDisk}, {"AdminStorageMemory", ringwire.AdminStorageMemory},
+			},
+			"durability": {
+				{"AdminDurabilityDurable", ringwire.AdminDurabilityDurable}, {"AdminDurabilityBuffered", ringwire.AdminDurabilityBuffered},
 			},
 			"serving": {
 				{"ServingOK", ringwire.ServingOK}, {"ServingNoQuorum", ringwire.ServingNoQuorum},

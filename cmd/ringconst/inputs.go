@@ -848,6 +848,7 @@ func ringAdminJSON(admin ringwire.RingAdminRequest) ringJSONObject {
 	object = object.memberWhen(admin.Bucket != "", "bucket", admin.Bucket)
 	object = object.memberWhen(admin.RF != nil, "rf", admin.RF)
 	object = object.memberWhen(admin.Storage != "", "storage", admin.Storage)
+	object = object.memberWhen(admin.Durability != "", "durability", admin.Durability)
 	if admin.Fields != nil {
 		object = object.member("fields", ringAdminFieldsJSON(admin.Fields))
 	}

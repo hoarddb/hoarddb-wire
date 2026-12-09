@@ -35,7 +35,7 @@ import (
 // that file at run time and never transcribed here, so a changed golden or
 // vector fails this test instead of leaving it green. Until ring-inputs.json
 // exists these rows stand in for it; this input format is the contract X6 must
-// emit (docs/specs/ring-py-node-drivers-design.md section 2b).
+// emit (the driver design's input format).
 type inputRow struct {
 	name   string
 	input  string
@@ -302,6 +302,16 @@ var inputRows = []inputRow{
 		oracle: oracleRow{file: "vectors", row: "ring admin: raise a database's replication factor"},
 	},
 	{
+		name:   "admin/alter-database-durable",
+		input:  `{"opcode":221,"admin":{"cmd":"alter_database","database":"log","durability":"durable"}}`,
+		oracle: oracleRow{file: "vectors", row: "ring admin: make a buffered database durable"},
+	},
+	{
+		name:   "admin/sync-database",
+		input:  `{"opcode":221,"admin":{"cmd":"sync_database","database":"load"}}`,
+		oracle: oracleRow{file: "vectors", row: "ring admin: sync a database"},
+	},
+	{
 		name: "admin/create-user",
 		input: `{"opcode":221,"admin":{"cmd":"create_user","user":{"name":"ada","expect_drop_seq":3,
 			"credential":{"algo":"scram-argon2id","salt_hex":"01010101010101010101010101010101",
@@ -562,6 +572,7 @@ var adminCommandRows = map[string]string{
 	"describe_database": "admin/describe-database-page",
 	"describe_node":     "admin/describe-node",
 	"alter_database":    "admin/alter-database",
+	"sync_database":     "admin/sync-database",
 	"create_user":       "admin/create-user",
 	"alter_user":        "admin/alter-user-password",
 	"drop_user":         "admin/drop-user",

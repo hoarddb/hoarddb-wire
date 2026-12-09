@@ -30,7 +30,7 @@
 // no form takes is refused by name, and a member the opcode's own form does not
 // take (a prologue on RING_LIST, a list on RING_KEYED) is refused too. Every
 // member of every form, and what each refuses, is the contract in
-// docs/specs/ring-py-node-drivers-design.md section 2b: that section is what
+// the driver design's input format: that format is what
 // the X6 inputs hold, so ringvec and the drivers encode the same data.
 package main
 
@@ -172,6 +172,7 @@ type adminForm struct {
 	Bucket         string              `json:"bucket"`
 	RF             *int32              `json:"rf"`
 	Storage        string              `json:"storage"`
+	Durability     string              `json:"durability"`
 	Fields         []adminFieldForm    `json:"fields"`
 	Aggregates     []aggregateDeclForm `json:"aggregates"`
 	Add            []adminFieldForm    `json:"add"`
@@ -382,7 +383,7 @@ func readRequest(input []byte) (request, error) {
 	decoder := json.NewDecoder(bytes.NewReader(input))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&req); err != nil {
-		return request{}, fmt.Errorf("the input holds a member no form takes, or a member of the wrong type: %w. The members of every form are the contract in docs/specs/ring-py-node-drivers-design.md section 2b", err)
+		return request{}, fmt.Errorf("the input holds a member no form takes, or a member of the wrong type: %w. The members of every form are the contract in the driver design's input format", err)
 	}
 	if err := decoder.Decode(&json.RawMessage{}); !errors.Is(err, io.EOF) {
 		return request{}, errors.New("encode reads one request object and nothing after it, and this input holds more than one")
@@ -592,7 +593,7 @@ func (f adminForm) ringAdmin() (ringwire.RingAdminRequest, error) {
 		return ringwire.RingAdminRequest{}, err
 	}
 	admin := ringwire.RingAdminRequest{
-		Cmd: f.Cmd, Database: f.Database, Name: f.Name, Bucket: f.Bucket, RF: f.RF, Storage: f.Storage,
+		Cmd: f.Cmd, Database: f.Database, Name: f.Name, Bucket: f.Bucket, RF: f.RF, Storage: f.Storage, Durability: f.Durability,
 		Fields: adminFieldsOf(f.Fields), Aggregates: aggregateDeclsOf(f.Aggregates), Add: adminFieldsOf(f.Add), Drop: f.Drop,
 		ExpireField: f.ExpireField, ExpirePaths: f.ExpirePaths, DropExpire: f.DropExpire, Slot: f.Slot, Anyway: f.Anyway,
 		Confirm: f.Confirm, ExpectBucketID: f.ExpectBucketID, To: f.To, Limit: f.Limit, Cursor: cursor,
@@ -682,7 +683,7 @@ func decodeReply(payload []byte) ([]byte, error) {
 }
 
 // strictRingReply is DecodeRingReply held to the canonical layout. The driver's own decoder skips a top-level
-// member it does not know (cut-over gap A10), but this tool is the oracle for the Node.js and Python drivers,
+// member it does not know (by design), but this tool is the oracle for the Node.js and Python drivers,
 // which keep strict decoding until their own releases adopt the rule, so a reply is taken only when it
 // re-encodes to the bytes it came in.
 func strictRingReply(payload []byte) (ringwire.RingReply, error) {

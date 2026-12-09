@@ -24,7 +24,7 @@ import (
 
 const (
 	// ringLeaseLen is the lease id of a claim. The note's section 2 says 24 bytes,
-	// conventions section 9.1 and cluster.Op say 16 ([deadline:8][nonce:8]); the
+	// the wire conventions and cluster.Op say 16 ([deadline:8][nonce:8]); the
 	// conventions are the authority (build SPEC-GAP U65-6).
 	ringLeaseLen = 16
 	// MaxNodeText bounds served_by and the node and address strings of an
