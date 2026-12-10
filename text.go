@@ -116,6 +116,9 @@ const (
 	// did not answer the read: it names that member and the slot, so the developer knows which
 	// node to look at (BUG-1042). CondDeclUnavailable stays for a path that knows no holder.
 	CondDeclHolderSilent
+	// CondNodeStopping is STOPPING: a node in a clean stop orders no new writes while its copies
+	// catch up with what it already acknowledged.
+	CondNodeStopping
 )
 
 // Kind says what a text's fix is, so the grammar check knows what to hold it
@@ -335,6 +338,9 @@ var refusalTexts = map[Code]map[Condition]conditionText{
 	},
 	CodeUserExists: {
 		CondUserExists: {KindCLI, `create user "<user>" was not applied: a user named "<user>" already exists, so nothing was changed. Run 'user describe <user>' to see it, or choose another name`},
+	},
+	CodeStopping: {
+		CondNodeStopping: {KindCLI, `node <node> is stopping and orders no new writes while its copies catch up with what it has already acknowledged (stop_drain_ms <ms>). This attempt was not written. Send the write again with the same request id, which is safe: <node> answers again after it restarts, and the cluster moves its slots to another copy once it is committed down. Run 'nodes' to see where <node> stands`},
 	},
 	CodeCorruptKey: {
 		CondCorruptKey: {KindNone, `the store holds a key in bucket id <bucket_id> whose id component does not decode: unknown tag 0x<tag> at offset <offset>, so this node's store is damaged; nothing was changed`},

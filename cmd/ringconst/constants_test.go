@@ -311,7 +311,7 @@ func TestRingConstantsMatchTheWireModule(t *testing.T) {
 	})
 
 	t.Run("codes", func(t *testing.T) {
-		// code.go: the 6 legacy numbers and the 26 ring codes 0x12 to 0x2B, with the exit
+		// code.go: the 6 legacy numbers and the 27 ring codes 0x12 to 0x2C, with the exit
 		// status the CLI uses (2 a mistake the caller can correct, 8 a condition that clears
 		// by retrying, 0 node to node only).
 		type codeRow struct {
@@ -330,7 +330,7 @@ func TestRingConstantsMatchTheWireModule(t *testing.T) {
 			{0x21, "BUCKET_DROPPING", 8}, {0x22, "DECL_UNAVAILABLE", 8}, {0x23, "BUCKET_EXISTS", 2},
 			{0x24, "RESERVED_NAME", 2}, {0x25, "BUCKET_ID_COLLISION", 8}, {0x26, "SEED_NOT_HELD", 2},
 			{0x27, "REPLACE_TARGET_HAS_DATA", 8}, {0x28, "MINT_FAILED", 8}, {0x29, "CORRUPT_KEY", 2},
-			{0x2A, "SEED_HELD", 8}, {0x2B, "USER_EXISTS", 2},
+			{0x2A, "SEED_HELD", 8}, {0x2B, "USER_EXISTS", 2}, {0x2C, "STOPPING", 8},
 		}
 		if len(file.Codes) != len(want) {
 			t.Errorf("codes holds %d rows, want %d: a driver has one error class per code and the range is fixed", len(file.Codes), len(want))
@@ -352,12 +352,12 @@ func TestRingConstantsMatchTheWireModule(t *testing.T) {
 				t.Errorf("code %s exits %d in the file and %d on the wire", row.name, code.Exit, row.exit)
 			}
 			if want := row.value >= 0x12; code.Ring != want {
-				t.Errorf("code %s has ring %v, want %v: 0x12 to 0x2B are this design's, 0x01 to 0x10 the product's", row.name, code.Ring, want)
+				t.Errorf("code %s has ring %v, want %v: 0x12 to 0x2C are this design's, 0x01 to 0x10 the product's", row.name, code.Ring, want)
 			}
 		}
 		for value, code := range got {
-			if value < 0x01 || value > 0x2B {
-				t.Errorf("codes carries %#02x %s, outside the registered range 0x01 to 0x2B", value, code.Name)
+			if value < 0x01 || value > 0x2C {
+				t.Errorf("codes carries %#02x %s, outside the registered range 0x01 to 0x2C", value, code.Name)
 			}
 		}
 	})
@@ -1160,6 +1160,7 @@ var transcribedDocuments = map[string][]wireMember{
 		{"code", "int32", false, false, "", ""},
 		{"message", "string", false, false, "", ""},
 		{"detail", "document", true, false, "", ""},
+		{"write_outcome", "string", true, false, "", ""},
 	},
 	"ringExpandDoc": {
 		{"field", "string", true, false, "", ""},

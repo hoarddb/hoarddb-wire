@@ -36,8 +36,39 @@ const (
 	ringErrorDepth = 2
 )
 
+// WriteOutcome is what a server knows about the write a ring error answers: the word of the
+// write_outcome member of an error frame.
+//
+// The word describes the frame it came on, one attempt, not the request. A retry whose first
+// attempt applied can meet a hold and answer WriteNotApplied for that frame, so a caller that
+// resends keeps the least certain word across all attempts of one request id (WriteUnknown over
+// WriteApplied over WriteNotApplied).
+type WriteOutcome string
+
+// The three words of write_outcome on an error frame. applied_degraded never appears there: a
+// degraded data write is answered as a success.
+const (
+	// WriteNotApplied says nothing was written and nothing changed, so any resend is safe.
+	WriteNotApplied WriteOutcome = "not_applied"
+	// WriteApplied says the write took its position: a resend under the same request id is
+	// answered from the owner's dedupe entry, and a resend under a new id would apply it twice.
+	WriteApplied WriteOutcome = "applied"
+	// WriteUnknown says the server cannot tell whether the write took effect. A frame with no
+	// write_outcome member (an older node, or an error that is not about a keyed write or a batch
+	// operation) says the same and is never read as WriteNotApplied.
+	WriteUnknown WriteOutcome = "unknown"
+)
+
+func writeOutcomeKnown(word string) bool {
+	switch WriteOutcome(word) {
+	case WriteNotApplied, WriteApplied, WriteUnknown:
+		return true
+	}
+	return false
+}
+
 // RingError is the BSON payload of an OpError: {code: int32, message: string,
-// detail?: document}.
+// detail?: document, write_outcome?: string}.
 type RingError struct {
 	// Code is the registered ring code.
 	Code Code
@@ -45,6 +76,10 @@ type RingError struct {
 	Message string
 	// Detail is the structure a client acts on, one shape per code, or nil.
 	Detail *Detail
+	// WriteOutcome is what the server knows about the write the error answers, or empty when the
+	// member is absent. A server writes it on UNAVAILABLE only, for a keyed write or an operation
+	// of a batch; this codec accepts it on any registered code, after detail.
+	WriteOutcome WriteOutcome
 }
 
 // The wire documents. Field order is queries Formats' order and is the canonical
@@ -55,6 +90,8 @@ type (
 		Code    int32    `bson:"code"`
 		Message string   `bson:"message"`
 		Detail  bson.Raw `bson:"detail,omitempty"`
+		// WriteOutcome is last, so a decoder that drops a member it does not know reads the rest unchanged.
+		WriteOutcome string `bson:"write_outcome,omitempty"`
 	}
 	notOwnerDetailDoc struct {
 		Owner     string `bson:"owner"`
@@ -180,8 +217,41 @@ func checkRingError(refusal RingError) error {
 	if len(refusal.Message) > maxRingErrorMessage {
 		return Refusal("the error message is %d bytes and at most %d are taken", len(refusal.Message), maxRingErrorMessage)
 	}
+	if refusal.WriteOutcome != "" && !writeOutcomeKnown(string(refusal.WriteOutcome)) {
+		return writeOutcomeRefusal(string(refusal.WriteOutcome))
+	}
 	if refusal.Detail != nil {
 		return checkRingDetail(refusal.Code, *refusal.Detail)
+	}
+	return nil
+}
+
+func writeOutcomeRefusal(word string) error {
+	return Refusal("write_outcome %q is not one of %s, %s or %s", word, WriteNotApplied, WriteApplied, WriteUnknown)
+}
+
+// checkRingWriteOutcomeMember refuses a write_outcome member that is not a non-empty string naming
+// one of the three words, or that is not the last member. It reads the raw members because an empty
+// string and an absent member are the same value once decoded, and the refusal must name the member
+// either way.
+func checkRingWriteOutcomeMember(raw []byte) error {
+	elements, err := bson.Raw(raw).Elements()
+	if err != nil {
+		return Refusal("an error payload is not a valid BSON document: %v", err)
+	}
+	for index, element := range elements {
+		if element.Key() != "write_outcome" {
+			continue
+		}
+		word, isString := element.Value().StringValueOK()
+		switch {
+		case !isString:
+			return Refusal("write_outcome is not a string; it is one of %s, %s or %s", WriteNotApplied, WriteApplied, WriteUnknown)
+		case !writeOutcomeKnown(word):
+			return writeOutcomeRefusal(word)
+		case index != len(elements)-1:
+			return Refusal("write_outcome must be the last member of an error payload, after detail")
+		}
 	}
 	return nil
 }
@@ -208,7 +278,7 @@ func ringDetailDocOf(code Code, detail Detail) any {
 }
 
 func ringErrorDocOf(refusal RingError) (ringErrorDoc, error) {
-	doc := ringErrorDoc{Code: int32(refusal.Code), Message: refusal.Message}
+	doc := ringErrorDoc{Code: int32(refusal.Code), Message: refusal.Message, WriteOutcome: string(refusal.WriteOutcome)}
 	if refusal.Detail == nil {
 		return doc, nil
 	}
@@ -287,6 +357,9 @@ func DecodeRingError(raw []byte) (RingError, error) {
 	if _, err := bson.Validate(raw, bson.Limits{Depth: ringErrorDepth, Size: MaxRingErrorPayload}); err != nil {
 		return RingError{}, Refusal("an error payload is not a valid BSON document: %v", err)
 	}
+	if err := checkRingWriteOutcomeMember(raw); err != nil {
+		return RingError{}, err
+	}
 	return lenientDecode(raw, ringErrorMembers, "an error payload", decodeRingErrorStrict)
 }
 
@@ -305,7 +378,7 @@ func decodeRingErrorStrict(raw []byte) (RingError, error) {
 	if doc.Code < 0 || doc.Code > math.MaxUint16 {
 		return RingError{}, Refusal("error code %d is outside 0 to 65535", doc.Code)
 	}
-	refusal := RingError{Code: Code(doc.Code), Message: doc.Message}
+	refusal := RingError{Code: Code(doc.Code), Message: doc.Message, WriteOutcome: WriteOutcome(doc.WriteOutcome)}
 	if !CodeRegistered(refusal.Code) {
 		return decodeUnregisteredRingError(raw, doc)
 	}
@@ -324,7 +397,7 @@ func decodeRingErrorStrict(raw []byte) (RingError, error) {
 		return RingError{}, err
 	}
 	if !bytes.Equal(again, raw) {
-		return RingError{}, Refusal("an error payload does not have the canonical layout (code, message, then the detail of the code's shape, in order, none duplicated or extra, the stated types)")
+		return RingError{}, Refusal("an error payload does not have the canonical layout (code, message, then the detail of the code's shape, then write_outcome, in order, none duplicated or extra, the stated types)")
 	}
 	return withDisplayMessage(refusal), nil
 }
@@ -345,9 +418,9 @@ func decodeUnregisteredRingError(raw []byte, doc ringErrorDoc) (RingError, error
 		return RingError{}, fmt.Errorf("encoding an error payload: %w", err)
 	}
 	if !bytes.Equal(again, raw) {
-		return RingError{}, Refusal("an error payload does not have the canonical layout (code, message, then the detail of the code's shape, in order, none duplicated or extra, the stated types)")
+		return RingError{}, Refusal("an error payload does not have the canonical layout (code, message, then the detail of the code's shape, then write_outcome, in order, none duplicated or extra, the stated types)")
 	}
-	return withDisplayMessage(RingError{Code: Code(doc.Code), Message: doc.Message}), nil
+	return withDisplayMessage(RingError{Code: Code(doc.Code), Message: doc.Message, WriteOutcome: WriteOutcome(doc.WriteOutcome)}), nil
 }
 
 // withDisplayMessage makes refusal's message safe to print without refusing the frame: the server builds a message

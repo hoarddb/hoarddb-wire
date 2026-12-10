@@ -260,6 +260,7 @@ table/code/MINT_FAILED	table	0028
 table/code/CORRUPT_KEY	table	0029
 table/code/SEED_HELD	table	002a
 table/code/USER_EXISTS	table	002b
+table/code/STOPPING	table	002c
 component/Null	component	10
 keyed/get-id-Null	keyed	00000000000000070000000000000009000005dc811f4a2c9b7de30015000000000000000300000000000000020000000000000000000000000000000010
 component/Bool	component	2001

@@ -59,6 +59,7 @@ const (
 	CodeCorruptKey           Code = 0x29
 	CodeSeedHeld             Code = 0x2A
 	CodeUserExists           Code = 0x2B
+	CodeStopping             Code = 0x2C
 )
 
 // codeInfo is the name and exit status of a code. Exit 2 is a mistake the
@@ -102,6 +103,7 @@ var codeTable = map[Code]codeInfo{
 	CodeCorruptKey:           {"CORRUPT_KEY", 2},
 	CodeSeedHeld:             {"SEED_HELD", 8},
 	CodeUserExists:           {"USER_EXISTS", 2},
+	CodeStopping:             {"STOPPING", 8},
 }
 
 // Codes returns every registered code in ascending order.
