@@ -283,7 +283,7 @@ func TestEveryOperatorCodeIsInTheOperatorRow(t *testing.T) {
 }
 
 // TestEveryRingCodeHasAnErrorVector is design section 2's second rule: each ring code 0x12 to
-// 0x2B has a row in which a node refuses a request with it, so a driver's error class for the
+// 0x2C has a row in which a node refuses a request with it, so a driver's error class for the
 // code is tested by bytes rather than by a number read from the file.
 func TestEveryRingCodeHasAnErrorVector(t *testing.T) {
 	constants := loadRingConstants(t)
@@ -304,8 +304,8 @@ func TestEveryRingCodeHasAnErrorVector(t *testing.T) {
 			t.Errorf("no ring exchange is refused with 0x%02x %s: add a row whose answer is an OpError of that code to cmd/gen-testvectors and run 'make vectors'", code.Value, code.Name)
 		}
 	}
-	if checked != 26 {
-		t.Errorf("ring-constants.json marks %d codes as ring codes; the design registers 26 (0x12 to 0x2B), so the file and the design disagree", checked)
+	if checked != 27 {
+		t.Errorf("ring-constants.json marks %d codes as ring codes; the design registers 27 (0x12 to 0x2C), so the file and the design disagree", checked)
 	}
 }
 

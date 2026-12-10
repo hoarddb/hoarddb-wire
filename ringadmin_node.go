@@ -35,6 +35,8 @@ const (
 	// ServingDiverged means the node refused a committed entry its leader cannot have appended
 	// and is about to exit; it answers no client frame.
 	ServingDiverged = "diverged"
+	// ServingStopping means the node is in a clean stop and orders no new writes while its copies catch up.
+	ServingStopping = "stopping"
 )
 
 // The values of RingAdminNode.PasswordKey, a cluster member's status for the cluster password key.
@@ -270,9 +272,9 @@ func CheckAdminNode(node *RingAdminNode) error {
 		return Refusal("a describe_node reply has default_rf %d and a replication factor is 1 or more", node.DefaultRF)
 	}
 	switch node.Serving {
-	case ServingOK, ServingNoQuorum, ServingLeaseLapsed, ServingEpochBehind, ServingReplaying, ServingDiverged:
+	case ServingOK, ServingNoQuorum, ServingLeaseLapsed, ServingEpochBehind, ServingReplaying, ServingDiverged, ServingStopping:
 	default:
-		return Refusal("a describe_node reply has serving %q and it is %s, %s, %s, %s, %s or %s", node.Serving, ServingOK, ServingNoQuorum, ServingLeaseLapsed, ServingEpochBehind, ServingReplaying, ServingDiverged)
+		return Refusal("a describe_node reply has serving %q and it is %s, %s, %s, %s, %s, %s or %s", node.Serving, ServingOK, ServingNoQuorum, ServingLeaseLapsed, ServingEpochBehind, ServingReplaying, ServingDiverged, ServingStopping)
 	}
 	if catchUp := node.CatchUp; catchUp != nil && (catchUp.PairsBehind < 0 || catchUp.Held < 0 || catchUp.Seeding < 0) {
 		return Refusal("a describe_node reply has catch_up with pairs_behind %d, held %d and seeding %d, each 0 or more", catchUp.PairsBehind, catchUp.Held, catchUp.Seeding)

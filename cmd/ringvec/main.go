@@ -712,7 +712,7 @@ func strictRingError(payload []byte) (ringwire.RingError, error) {
 		return ringwire.RingError{}, err
 	}
 	if !bytes.Equal(again, payload) {
-		return ringwire.RingError{}, errors.New("an error payload does not have the canonical layout (code, message, then the detail of the code's shape, in order, none duplicated or extra, the stated types)")
+		return ringwire.RingError{}, errors.New("an error payload does not have the canonical layout (code, message, then the detail of the code's shape, then write_outcome, in order, none duplicated or extra, the stated types)")
 	}
 	return refusal, nil
 }

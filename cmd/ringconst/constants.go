@@ -102,8 +102,12 @@ type ringMember struct {
 	Type             string `json:"type"`
 	Optional         bool   `json:"optional,omitempty"`
 	WrittenWhenEmpty bool   `json:"written_when_empty,omitempty"`
-	Element          string `json:"element,omitempty"`
-	ElementDocument  string `json:"element_document,omitempty"`
+	// PresentZeroWritten marks an optional scalar the wire holds as a pointer: nil is absent
+	// and a present zero (a limit of 0, a count of 0, false) is written, where any other
+	// optional member is absent at its zero and refused when written there.
+	PresentZeroWritten bool   `json:"present_zero_written,omitempty"`
+	Element            string `json:"element,omitempty"`
+	ElementDocument    string `json:"element_document,omitempty"`
 }
 
 // ringDocument is one canonical document: its type name in clients/wire and its members in
@@ -179,7 +183,7 @@ func currentRingConstants(sourceDir string) (ringConstants, error) {
 		return ringConstants{}, err
 	}
 
-	codes := make([]ringCode, 0, 32)
+	codes := make([]ringCode, 0, 33)
 	for _, code := range ringwire.Codes() {
 		codes = append(codes, ringCode{Value: int64(code), Name: code.String(), Exit: code.Exit(), Ring: code >= ringwire.CodeDocumentExists})
 	}
@@ -325,6 +329,7 @@ func currentRingConstants(sourceDir string) (ringConstants, error) {
 				{"ServingOK", ringwire.ServingOK}, {"ServingNoQuorum", ringwire.ServingNoQuorum},
 				{"ServingLeaseLapsed", ringwire.ServingLeaseLapsed}, {"ServingEpochBehind", ringwire.ServingEpochBehind},
 				{"ServingReplaying", ringwire.ServingReplaying}, {"ServingDiverged", ringwire.ServingDiverged},
+				{"ServingStopping", ringwire.ServingStopping},
 			},
 			"password_key": {
 				{"PasswordKeyHeld", ringwire.PasswordKeyHeld}, {"PasswordKeyFetching", ringwire.PasswordKeyFetching},
@@ -333,6 +338,10 @@ func currentRingConstants(sourceDir string) (ringConstants, error) {
 			"write_outcome": {
 				{"OutcomeApplied", ringwire.OutcomeApplied}, {"OutcomeAppliedDegraded", ringwire.OutcomeAppliedDegraded},
 				{"OutcomeNotApplied", ringwire.OutcomeNotApplied}, {"OutcomeUnknown", ringwire.OutcomeUnknown},
+			},
+			"error_write_outcome": {
+				{"WriteNotApplied", string(ringwire.WriteNotApplied)}, {"WriteApplied", string(ringwire.WriteApplied)},
+				{"WriteUnknown", string(ringwire.WriteUnknown)},
 			},
 			"batch_outcome": {
 				{"BatchOK", ringwire.BatchOK}, {"BatchPartial", ringwire.BatchPartial},
@@ -587,15 +596,18 @@ func ringDocumentOf(name string, structType *ast.StructType) ringDocument {
 		if !ok {
 			continue
 		}
-		word, element, elementDocument := wireTypeOf(types.ExprString(field.Type))
+		typeText := types.ExprString(field.Type)
+		word, element, elementDocument := wireTypeOf(typeText)
+		presentZero := optional && isScalarPointer(typeText)
 		for range field.Names {
 			document.Members = append(document.Members, ringMember{
-				Name:             memberName,
-				Type:             word,
-				Optional:         optional,
-				WrittenWhenEmpty: word == "array" && !optional,
-				Element:          element,
-				ElementDocument:  elementDocument,
+				Name:               memberName,
+				Type:               word,
+				Optional:           optional,
+				WrittenWhenEmpty:   word == "array" && !optional,
+				PresentZeroWritten: presentZero,
+				Element:            element,
+				ElementDocument:    elementDocument,
 			})
 		}
 	}
@@ -624,6 +636,17 @@ func bsonTagOf(tag string) (string, bool, bool) {
 		return "", false, false
 	}
 	return name, strings.Contains(","+options+",", ",omitempty,"), true
+}
+
+// isScalarPointer reports whether a Go type is a pointer to a scalar (not to a document): the
+// members whose present zero the wire writes.
+func isScalarPointer(text string) bool {
+	trimmed, ok := strings.CutPrefix(text, "*")
+	if !ok {
+		return false
+	}
+	_, document := wireScalarOf(trimmed)
+	return document == ""
 }
 
 // wireTypeOf returns the BSON type a Go type is written as, and what an array holds: a

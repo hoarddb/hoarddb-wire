@@ -1,5 +1,21 @@
 # Changelog
 
+## v0.6.0 (2026-12-10)
+
+### Added
+
+- **`CodeStopping` (`0x2C`, `STOPPING`, exit 8) and `ServingStopping`.** The refusal of a node in a clean stop: it is
+  sent before the write is ordered, so nothing was written and a resend under the same request ID is safe. The code
+  table carries its text (`CondNodeStopping`), and the `describe_node` codec accepts the serving word `stopping`,
+  which an older module refuses. `ring-constants.json` is regenerated.
+- **`RingError.WriteOutcome` and the type `WriteOutcome`** (`WriteNotApplied`, `WriteApplied`, `WriteUnknown`). A
+  node writes `write_outcome` as the last member of the ring error frame, after `detail`, on an `UNAVAILABLE` that
+  answers a keyed write or an operation of a batch. The codec encodes and decodes it, on any registered code, and
+  refuses a word outside the three, an empty string, a value that is not a string and a member that is not last,
+  each with a refusal that names `write_outcome`. A frame without the member decodes as before, with an empty word,
+  which a caller reads as unknown. A wire release older than this drops the member on its lenient path and reads
+  the rest of the frame unchanged.
+
 ## v0.5.0 (2026-12-09)
 
 ### Added
