@@ -7398,7 +7398,7 @@
       "group": "ring",
       "kind": "exchange",
       "status": "frozen",
-      "notes": "replace_node takes node_id and data_addr, the member's own address, and gives a down or dead member's identity back to the node that lost its data there (BUG-0870). accept_loss is absent unless the operator accepts losing the pairs only that member held.",
+      "notes": "replace_node takes node_id and data_addr, the member's own address, and gives a down or dead member's identity back to the node that lost its data there. accept_loss is absent unless the operator accepts losing the pairs only that member held.",
       "topology": "static",
       "replay": false,
       "request": {
@@ -14149,14 +14149,14 @@
       "group": "ring",
       "kind": "exchange",
       "status": "frozen",
-      "notes": "An update's field entry is the operator code, the 2-byte field id, a 4-byte value length and the value, one entry per field id in request order. The codes are 0x01 set (a typed value), 0x02 unset (the value is BSON null), 0x03 inc, 0x04 mul, 0x05 push and 0x06 add to set (an array), 0x07 min and 0x08 max, and 0x09 rename, whose value is the 2-byte target field id and no type byte. The reply is the ordinary write acknowledgement.",
+      "notes": "An update's field entry is the operator code, the 2-byte field id, a 4-byte value length and the value, one entry per field id in request order. The codes are 0x01 set (a typed value), 0x02 unset (it names the field and carries nothing, so its length is zero), 0x03 inc, 0x04 mul, 0x05 push and 0x06 add to set (an array), 0x07 min and 0x08 max, and 0x09 rename, whose value is the 2-byte target field id and no type byte. The reply is the ordinary write acknowledgement.",
       "topology": "static",
       "replay": false,
       "request": {
         "opcode": 220,
         "opcode_name": "RING_KEYED",
         "request_id_hex": "766563746f722d69642d76310000246a",
-        "payload_hex": "0000000000000004000000000000000900001388021f4a2c9b7de3001500000000000000010000000000000001000000000000000000000000000000005061646100000009020002000000010a0300030000000510020000000400040000000510030000000500050000000f040e000000023000020000006300000600060000000f040e0000000230000200000064000007000700000005100100000008000800000005100900000009000900000002000a01000a0000000d0208000000736869707065640000",
+        "payload_hex": "0000000000000004000000000000000900001388021f4a2c9b7de3001500000000000000010000000000000001000000000000000000000000000000005061646100000009020002000000000300030000000510020000000400040000000510030000000500050000000f040e000000023000020000006300000600060000000f040e0000000230000200000064000007000700000005100100000008000800000005100900000009000900000002000a01000a0000000d0208000000736869707065640000",
         "allowed_fields": []
       },
       "response": {
