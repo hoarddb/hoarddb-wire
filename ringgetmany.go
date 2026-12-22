@@ -109,6 +109,9 @@ func EncodeRingGetMany(req RingGetManyRequest) ([]byte, error) {
 		if read.Class != RingClassGet && read.Class != RingClassGetFields {
 			return nil, ringGetManyClassRefusal(index, count, read.Class)
 		}
+		if read.Options.Pinned() {
+			return nil, snapshotUnserved("get_many")
+		}
 		if len(read.Options.Expand) != 0 {
 			return nil, ringGetManyExpandRefusal(index, count)
 		}
@@ -169,6 +172,9 @@ func DecodeRingGetMany(payload []byte) (RingGetManyRequest, error) {
 		read, err := decodeRingRead(body)
 		if err != nil {
 			return RingGetManyRequest{}, ringGetManyKeyError(index, count, err)
+		}
+		if read.Options.Pinned() {
+			return RingGetManyRequest{}, snapshotUnserved("get_many")
 		}
 		if len(read.Options.Expand) != 0 {
 			return RingGetManyRequest{}, ringGetManyExpandRefusal(index, count)

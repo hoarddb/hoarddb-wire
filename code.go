@@ -60,6 +60,9 @@ const (
 	CodeSeedHeld             Code = 0x2A
 	CodeUserExists           Code = 0x2B
 	CodeStopping             Code = 0x2C
+	// CodeSnapshotEnded refuses a read through a dump snapshot that ended: not transient, the
+	// caller starts its dump again.
+	CodeSnapshotEnded Code = 0x2D
 )
 
 // codeInfo is the name and exit status of a code. Exit 2 is a mistake the
@@ -104,6 +107,7 @@ var codeTable = map[Code]codeInfo{
 	CodeSeedHeld:             {"SEED_HELD", 8},
 	CodeUserExists:           {"USER_EXISTS", 2},
 	CodeStopping:             {"STOPPING", 8},
+	CodeSnapshotEnded:        {"SNAPSHOT_ENDED", 2},
 }
 
 // Codes returns every registered code in ascending order.

@@ -174,6 +174,14 @@ type RingAdminRequest struct {
 	User *RingUserRequest
 	// To is the cluster version a finalize moves to (1 to 255); zero for every other command.
 	To int32
+	// Snapshot is the 16-byte session id of dump_keepalive and dump_close; nil for every other command.
+	Snapshot []byte
+	// Databases names the databases a dump_open covers, 1 to 256 and none twice; nil is every
+	// database the session can read, and is what every other command sends.
+	Databases []string
+	// StaleReads is the value alter_cluster sets stale_reads to (its set document); nil for every other
+	// command.
+	StaleReads *bool
 }
 
 // The wire documents. Member order is the spec's table and is the canonical layout.
@@ -298,6 +306,7 @@ var adminCommandChecks = []adminCommandCheck{
 	{AdminSeedingForget, checkSeedingRequest},
 	{AdminUpgradeStatus, checkUpgradeRequest},
 	{AdminFinalize, checkUpgradeRequest},
+	{AdminAlterCluster, checkAlterClusterRequest},
 	{AdminJoin, checkMembershipRequest},
 	{AdminPromote, checkMembershipRequest},
 	{AdminLeave, checkMembershipRequest},
@@ -311,6 +320,9 @@ var adminCommandChecks = []adminCommandCheck{
 	{AdminShowUsers, checkUserRequest},
 	{AdminDescribeUser, checkUserRequest},
 	{AdminSyncDatabase, checkAdminSyncDatabase},
+	{AdminDumpOpen, checkDumpOpenRequest},
+	{AdminDumpKeepalive, checkDumpSnapshotRequest},
+	{AdminDumpClose, checkDumpSnapshotRequest},
 }
 
 // adminCommands lists the cmd values, for the refusal that names them.
@@ -467,8 +479,9 @@ func adminStray(req RingAdminRequest, takes string) error {
 		"fields": req.Fields != nil, "aggregates": len(req.Aggregates) > 0, "limit": req.Limit != nil, "cursor": len(req.Cursor) != 0,
 		"expire_field": req.ExpireField != "", "expire_paths": req.ExpirePaths != nil, "drop_expire": req.DropExpire,
 		"add": req.Add != nil, "drop": req.Drop != nil, "expect_bucket_id": req.ExpectBucketID != 0, "confirm": req.Confirm != "", "slot": req.Slot != nil, "anyway": req.Anyway, "to": req.To != 0,
+		"snapshot": req.Snapshot != nil, "databases": req.Databases != nil, "set": req.StaleReads != nil,
 	}
-	for _, member := range []string{"database", "name", "bucket", "rf", "storage", "durability", "fields", "aggregates", "add", "drop", "expire_field", "expire_paths", "drop_expire", "slot", "anyway", "to", "limit", "cursor", "expect_bucket_id", "confirm"} {
+	for _, member := range []string{"database", "name", "bucket", "rf", "storage", "durability", "fields", "aggregates", "add", "drop", "expire_field", "expire_paths", "drop_expire", "slot", "anyway", "to", "limit", "cursor", "expect_bucket_id", "confirm", "snapshot", "databases", "set"} {
 		if set[member] && adminExpireMemberOf(req.Cmd, member) {
 			continue // create_bucket and alter_bucket take these; their own checks name which
 		}
@@ -720,6 +733,10 @@ func adminDocOf(req RingAdminRequest) any {
 		return adminNodeRequestDoc{Cmd: req.Cmd}
 	case AdminFinalize:
 		return adminFinalizeDoc{Cmd: req.Cmd, To: req.To}
+	case AdminDumpOpen, AdminDumpKeepalive, AdminDumpClose:
+		return dumpRequestDocOf(req)
+	case AdminAlterCluster:
+		return adminAlterClusterDoc{Cmd: req.Cmd, Set: adminClusterSetDoc{StaleReads: *req.StaleReads}}
 	}
 	return adminShowDoc{Cmd: req.Cmd, Database: req.Database, Limit: req.Limit, Cursor: req.Cursor}
 }
@@ -893,6 +910,10 @@ func unpackAdmin(cmd string, raw []byte) (RingAdminRequest, error) {
 		return unpackSeedingRequest(cmd, raw)
 	case AdminUpgradeStatus, AdminFinalize:
 		return unpackUpgradeRequest(cmd, raw)
+	case AdminDumpOpen, AdminDumpKeepalive, AdminDumpClose:
+		return unpackDumpRequest(cmd, raw)
+	case AdminAlterCluster:
+		return unpackAlterClusterRequest(raw)
 	case AdminCreateUser, AdminAlterUser, AdminDropUser, AdminGrantRole, AdminRevokeRole, AdminShowUsers, AdminDescribeUser:
 		return unpackUserRequest(cmd, raw)
 	}
@@ -997,6 +1018,10 @@ type RingAdminReply struct {
 	Upgrade *RingAdminUpgrade
 	// Users answers the seven user commands and is nil for every other command.
 	Users *RingAdminUsers
+	// Settings answers alter_cluster and is nil for every other command.
+	Settings *RingAdminSettings
+	// Dump answers the three dump session commands and is nil for every other command.
+	Dump *RingAdminDump
 }
 
 // RingAdminDatabase is one database of a show_databases page.
@@ -1157,11 +1182,23 @@ func checkRingAdminReply(reply RingAdminReply) error {
 	if reply.Users != nil && !isUserCmd(reply.Cmd) {
 		return Refusal("a %s reply holds no user member, which only the user commands answer with", reply.Cmd)
 	}
+	if reply.Dump != nil && !isDumpCmd(reply.Cmd) {
+		return Refusal("a %s reply holds no dump session member, which only the dump session commands answer with", reply.Cmd)
+	}
+	if reply.Settings != nil && reply.Cmd != AdminAlterCluster {
+		return Refusal("a %s reply holds no settings member, which only an alter_cluster reply answers with", reply.Cmd)
+	}
 	switch reply.Cmd {
 	case AdminCreateUser, AdminAlterUser, AdminDropUser, AdminGrantRole, AdminRevokeRole, AdminShowUsers, AdminDescribeUser:
 		return checkUserReply(reply, reply.Node == nil && reply.Membership == nil && reply.Seeding == nil && zeroBucket && zeroList && zeroDatabase && zeroDatabaseList)
 	case AdminUpgradeStatus:
 		return checkUpgradeReply(reply, reply.Node == nil && reply.Membership == nil && reply.Seeding == nil && reply.Users == nil && zeroBucket && zeroList && zeroDatabase && zeroDatabaseList)
+	case AdminDumpOpen, AdminDumpKeepalive, AdminDumpClose:
+		return checkDumpReply(reply, reply.Node == nil && reply.Membership == nil && reply.Seeding == nil && reply.Users == nil && reply.Upgrade == nil &&
+			reply.WasRF == 0 && reply.CopiesReady == 0 && reply.CopiesTotal == 0 && reply.SyncedNodes == 0 && zeroBucket && zeroList && zeroDatabase && zeroDatabaseList)
+	case AdminAlterCluster:
+		return checkAlterClusterReply(reply, reply.Node == nil && reply.Membership == nil && reply.Seeding == nil && reply.Users == nil && reply.Upgrade == nil &&
+			reply.WasRF == 0 && reply.CopiesReady == 0 && reply.CopiesTotal == 0 && reply.SyncedNodes == 0 && zeroBucket && zeroList && zeroDatabase && zeroDatabaseList)
 	case AdminJoin, AdminPromote, AdminLeave, AdminRemoveNode, AdminReplaceNode, AdminFinalize:
 		return checkMembershipReply(reply, reply.Node == nil && reply.Seeding == nil && zeroBucket && zeroList && zeroDatabase && zeroDatabaseList)
 	case AdminSeedingStatus, AdminSeedingRetry, AdminSeedingForget:
@@ -1362,6 +1399,10 @@ func adminReplyDocOf(reply RingAdminReply) any {
 		return adminSyncDatabaseReplyDoc{Cmd: reply.Cmd, DatabaseID: reply.DatabaseID, SyncedNodes: reply.SyncedNodes}
 	case AdminUpgradeStatus:
 		return upgradeReplyDocOf(reply.Upgrade)
+	case AdminDumpOpen, AdminDumpKeepalive, AdminDumpClose:
+		return dumpReplyDocOf(reply.Cmd, *reply.Dump)
+	case AdminAlterCluster:
+		return alterClusterReplyDocOf(reply.Settings)
 	case AdminJoin, AdminPromote, AdminLeave, AdminRemoveNode, AdminReplaceNode, AdminFinalize:
 		return adminMemberReplyDoc{Cmd: reply.Cmd, Epoch: reply.Membership.Epoch, StateSeq: reply.Membership.StateSeq, Result: reply.Membership.Result}
 	case AdminSeedingStatus, AdminSeedingRetry, AdminSeedingForget:
@@ -1444,7 +1485,8 @@ func DecodeRingAdminReply(raw []byte) (RingAdminReply, error) {
 // adminReplyMembers is every member name of any admin reply document: an unknown name is one in none of them.
 var adminReplyMembers = addMemberNames(memberNamesOf(adminDropReplyDoc{}, adminDatabaseReplyDoc{}, adminBucketReplyDoc{}, adminListReplyDoc{},
 	adminDatabasesReplyDoc{}, adminDescribeDatabaseReplyDoc{}, adminNodeReplyDoc{}, adminMemberReplyDoc{},
-	adminSeedingStatusReplyDoc{}, adminSeedingActionReplyDoc{}, adminAlterDatabaseReplyDoc{}), userReplyMembers...)
+	adminSeedingStatusReplyDoc{}, adminSeedingActionReplyDoc{}, adminAlterDatabaseReplyDoc{}, adminClusterReplyDoc{},
+	adminDumpOpenReplyDoc{}), userReplyMembers...)
 
 // decodeRingAdminReplyStrict is DecodeRingAdminReply's strict path.
 func decodeRingAdminReplyStrict(raw []byte) (RingAdminReply, error) {
@@ -1502,6 +1544,10 @@ func unpackAdminReply(cmd string, raw []byte) (RingAdminReply, error) {
 		return unpackUserReply(cmd, raw)
 	case AdminUpgradeStatus:
 		return unpackUpgradeReply(raw)
+	case AdminDumpOpen, AdminDumpKeepalive, AdminDumpClose:
+		return unpackDumpReply(cmd, raw)
+	case AdminAlterCluster:
+		return unpackAlterClusterReply(raw)
 	case AdminJoin, AdminPromote, AdminLeave, AdminRemoveNode, AdminReplaceNode, AdminFinalize:
 		return unpackMembershipReply(cmd, raw)
 	case AdminSeedingStatus, AdminSeedingRetry, AdminSeedingForget:

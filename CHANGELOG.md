@@ -1,5 +1,30 @@
 # Changelog
 
+## v0.7.0 (2026-12-22)
+
+### Added
+
+- **`RingAdminNode.Waiting`, `WaitingFor`, `WaitingLeftMS` and `WaitingMembers`.** `describe_node` of a member
+  whose pairs wait for a down member answers the top-level `waiting`, `waiting_for` and `waiting_left_ms` after
+  `catch_up`, and `waiting_members` when it waits for more than one. The codec reads and writes them, and refuses
+  them without `catch_up` or with `waiting` 0. `catch_up.held` includes the waiting pairs. A release older than
+  this drops the members and reads the rest of the reply unchanged.
+- **`AdminAlterCluster` (`alter_cluster`), `RingAdminRequest.StaleReads`, `RingAdminReply.Settings` and
+  `RingAdminNode.StaleReads`.** `alter_cluster` sets the cluster setting `stale_reads`: the request is
+  `{cmd, set: {stale_reads: bool}}` and the reply `{cmd, node_id, state_seq, settings[{key, value, was, default,
+  source}]}`. The codec refuses another setting, a value that is not a boolean, `reset` and an empty `set`, each
+  naming `alter cluster { stale_reads: on }` and `... off }`. `describe_node` carries `stale_reads: true` while it
+  is on and leaves it out while off. `ring-constants.json` and `ring-inputs.json` are regenerated, and `ringvec`
+  takes `set` in an admin intent.
+- **The dump session: `AdminDumpOpen`, `AdminDumpKeepalive`, `AdminDumpClose` and `RingReadOptions.Snapshot`.**
+  `dump_open` pins one snapshot on every ranked data member not down, optionally of the databases it names (1 to
+  `MaxDumpDatabases`, 256), and answers `RingAdminReply.Dump` with the 16-byte session id. A list, get,
+  get_fields, store list or store count carries that id in `Snapshot` and is answered from the snapshot. It goes
+  with neither `Local` nor `Expand`, and every other read refuses it by name. The server takes these at cluster
+  version 8.
+- **`CodeSnapshotEnded` (`0x2D`, `SNAPSHOT_ENDED`, exit 2)** and its text, `CondSnapshotEnded`: the snapshot a read
+  named has ended and nothing was read. An older module shows it as `UNKNOWN(0x2D)`.
+
 ## v0.6.0 (2026-12-10)
 
 ### Added

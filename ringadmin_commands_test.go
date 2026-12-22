@@ -27,6 +27,7 @@ import (
 // appearing here would leave such a table silently incomplete.
 func TestAdminCommandsAreTheCommandsRingAdminAccepts(t *testing.T) {
 	zeroSlot := int32(0)
+	staleReadsOn := true
 	requests := map[string]RingAdminRequest{
 		AdminCreateDatabase:   {Cmd: AdminCreateDatabase, Name: "app"},
 		AdminCreateBucket:     {Cmd: AdminCreateBucket, Database: "app", Name: "User", Fields: []RingAdminField{}},
@@ -43,6 +44,7 @@ func TestAdminCommandsAreTheCommandsRingAdminAccepts(t *testing.T) {
 		AdminSeedingForget:    {Cmd: AdminSeedingForget, Database: "app", Slot: &zeroSlot},
 		AdminUpgradeStatus:    {Cmd: AdminUpgradeStatus},
 		AdminFinalize:         {Cmd: AdminFinalize, To: 8},
+		AdminAlterCluster:     {Cmd: AdminAlterCluster, StaleReads: &staleReadsOn},
 		AdminJoin:             {Cmd: AdminJoin, NodeID: "node-b", DataAddr: "node-b.example:4433"},
 		AdminPromote:          {Cmd: AdminPromote, NodeID: "node-b"},
 		AdminLeave:            {Cmd: AdminLeave, NodeID: "node-b"},
@@ -56,6 +58,9 @@ func TestAdminCommandsAreTheCommandsRingAdminAccepts(t *testing.T) {
 		AdminShowUsers:        u1Requests()[10],
 		AdminDescribeUser:     u1Requests()[11],
 		AdminSyncDatabase:     {Cmd: AdminSyncDatabase, Database: "app"},
+		AdminDumpOpen:         {Cmd: AdminDumpOpen, Databases: []string{"app"}},
+		AdminDumpKeepalive:    {Cmd: AdminDumpKeepalive, Snapshot: make([]byte, 16)},
+		AdminDumpClose:        {Cmd: AdminDumpClose, Snapshot: make([]byte, 16)},
 	}
 	commands := AdminCommands()
 	if len(commands) != len(requests) {

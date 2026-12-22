@@ -30,6 +30,7 @@ var presentZeroMembers = map[string][]string{
 	"adminAlterDatabaseDoc":  {"rf"},
 	"adminCreateDatabaseDoc": {"rf"},
 	"adminHostDoc":           {"load_1", "load_5", "load_15", "process_used", "process_limit"},
+	"adminNodeReplyDoc":      {"waiting", "waiting_for", "waiting_left_ms"},
 	"adminSeedingStatusDoc":  {"slot", "limit"},
 	"adminShowDatabasesDoc":  {"limit"},
 	"adminShowDoc":           {"limit"},

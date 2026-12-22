@@ -43,7 +43,7 @@ type RingListRequest struct {
 	Cursor []byte
 	// Epoch is the epoch of the client's table; 0 asks the node to route.
 	Epoch int64
-	// Options is what the list carries besides its filter and page: local and expand.
+	// Options is what the list carries besides its filter and page: local, expand and snapshot.
 	Options RingReadOptions
 }
 
@@ -66,6 +66,7 @@ type ringListDoc struct {
 	Epoch    int64           `bson:"epoch,omitempty"`
 	Local    bool            `bson:"local,omitempty"`
 	Expand   []ringExpandDoc `bson:"expand,omitempty"`
+	Snapshot []byte          `bson:"snapshot,omitempty"`
 }
 
 type ringCountDoc struct {
@@ -126,7 +127,7 @@ func checkRingList(req RingListRequest) error {
 }
 
 func ringListDocOf(req RingListRequest) ringListDoc {
-	return ringListDoc{Database: req.Database, Bucket: req.Bucket, Filter: req.Filter, Fields: req.Fields, Limit: req.Limit, Cursor: req.Cursor, Epoch: req.Epoch, Local: req.Options.Local, Expand: ringExpandDocsOf(req.Options.Expand)}
+	return ringListDoc{Database: req.Database, Bucket: req.Bucket, Filter: req.Filter, Fields: req.Fields, Limit: req.Limit, Cursor: req.Cursor, Epoch: req.Epoch, Local: req.Options.Local, Expand: ringExpandDocsOf(req.Options.Expand), Snapshot: snapshotMemberOf(req.Options.Snapshot)}
 }
 
 // EncodeRingList returns the RING_LIST body for req. It refuses a request DecodeRingList
@@ -161,12 +162,15 @@ func DecodeRingList(raw []byte) (RingListRequest, error) {
 			return RingListRequest{}, err
 		}
 	}
+	if err := checkSnapshotMember(raw, "a list request"); err != nil {
+		return RingListRequest{}, err
+	}
 	var doc ringListDoc
 	if err := bson.Unmarshal(raw, &doc); err != nil {
 		return RingListRequest{}, Refusal("a list request is not the document of a list (database, bucket, filter, fields as an array of strings, limit as int32, cursor as binary, epoch as int64): %v", err)
 	}
 	req := RingListRequest{Database: doc.Database, Bucket: doc.Bucket, Filter: doc.Filter, Fields: doc.Fields, Limit: doc.Limit, Cursor: doc.Cursor, Epoch: doc.Epoch,
-		Options: RingReadOptions{Local: doc.Local, Expand: ringExpandSpecsOf(doc.Expand)}}
+		Options: RingReadOptions{Local: doc.Local, Expand: ringExpandSpecsOf(doc.Expand), Snapshot: snapshotIDOf(doc.Snapshot)}}
 	if err := checkRingList(req); err != nil {
 		return RingListRequest{}, err
 	}
@@ -209,6 +213,9 @@ func EncodeRingCount(req RingCountRequest) ([]byte, error) {
 func DecodeRingCount(raw []byte) (RingCountRequest, error) {
 	if _, err := bson.Validate(raw, bson.Limits{Depth: ringListDepth + 1, Size: MaxVerbArgBytes + 2*MaxName}); err != nil {
 		return RingCountRequest{}, Refusal("a count request is not a valid BSON document: %v", err)
+	}
+	if _, err := bson.Raw(raw).LookupErr("snapshot"); err == nil {
+		return RingCountRequest{}, snapshotUnserved("count")
 	}
 	var doc ringCountDoc
 	if err := bson.Unmarshal(raw, &doc); err != nil {

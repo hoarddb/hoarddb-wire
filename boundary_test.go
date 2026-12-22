@@ -267,6 +267,18 @@ func bdOK(ok bool) error {
 }
 
 var bdRows = []bdRow{
+	{name: "dump_open: databases", lowest: 1, highest: MaxDumpDatabases, try: func(n int) error {
+		names := make([]string, n)
+		for i := range names {
+			names[i] = fmt.Sprintf("db%d", i)
+		}
+		_, err := EncodeRingAdmin(RingAdminRequest{Cmd: AdminDumpOpen, Databases: names})
+		return err
+	}},
+	{name: "dump_keepalive: snapshot bytes", lowest: 16, highest: 16, below: true, try: func(n int) error {
+		_, err := EncodeRingAdmin(RingAdminRequest{Cmd: AdminDumpKeepalive, Snapshot: bdFill(n, 7)})
+		return err
+	}},
 	// The frame: a prologue of 20 bytes, a header of 40.
 	{name: "keyed read: prologue bytes", lowest: 20, highest: 20, below: true, try: func(n int) error {
 		return bdDecodeOnly(DecodeRingKeyed, bdReadPayload(n, 40, 0x81, bdID))

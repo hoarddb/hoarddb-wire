@@ -102,8 +102,9 @@ type aggregateForm struct {
 }
 
 type optionsForm struct {
-	Local  bool         `json:"local"`
-	Expand []expandForm `json:"expand"`
+	Local       bool         `json:"local"`
+	Expand      []expandForm `json:"expand"`
+	SnapshotHex string       `json:"snapshot_hex"`
 }
 
 type expandForm struct {
@@ -155,6 +156,8 @@ type listForm struct {
 	Epoch     int64           `json:"epoch"`
 	Local     bool            `json:"local"`
 	Expand    []expandForm    `json:"expand"`
+	// SnapshotHex is the dump session id, 32 hex digits.
+	SnapshotHex string `json:"snapshot_hex"`
 }
 
 // countForm is the data of one ringwire.RingCountRequest.
@@ -185,6 +188,9 @@ type adminForm struct {
 	Confirm        string              `json:"confirm"`
 	ExpectBucketID uint64              `json:"expect_bucket_id"`
 	To             int32               `json:"to"`
+	SnapshotHex    string              `json:"snapshot_hex"`
+	Databases      []string            `json:"databases"`
+	Set            *clusterSetForm     `json:"set"`
 	Limit          *int32              `json:"limit"`
 	CursorHex      string              `json:"cursor_hex"`
 	NodeID         string              `json:"node_id"`
@@ -193,6 +199,11 @@ type adminForm struct {
 	AcceptLoss     bool                `json:"accept_loss"`
 	KeyID          string              `json:"key_id"`
 	User           *userForm           `json:"user"`
+}
+
+// clusterSetForm is the set document of alter_cluster: stale_reads, the one setting it changes.
+type clusterSetForm struct {
+	StaleReads *bool `json:"stale_reads"`
 }
 
 // userForm is the data of one ringwire.RingUserRequest. Expect_seq, enabled, roles and credential are
@@ -549,7 +560,7 @@ func (f listForm) ringList() (ringwire.RingListRequest, error) {
 	if err != nil {
 		return ringwire.RingListRequest{}, err
 	}
-	options, err := optionsForm{Local: f.Local, Expand: f.Expand}.ringOptions()
+	options, err := optionsForm{Local: f.Local, Expand: f.Expand, SnapshotHex: f.SnapshotHex}.ringOptions()
 	if err != nil {
 		return ringwire.RingListRequest{}, err
 	}
@@ -576,6 +587,13 @@ func (f optionsForm) ringOptions() (ringwire.RingReadOptions, error) {
 		}
 		options.Expand = append(options.Expand, spec)
 	}
+	if f.SnapshotHex != "" {
+		snapshot, err := sessionIDOf(f.SnapshotHex)
+		if err != nil {
+			return ringwire.RingReadOptions{}, err
+		}
+		options.Snapshot = snapshot
+	}
 	return options, nil
 }
 
@@ -597,7 +615,13 @@ func (f adminForm) ringAdmin() (ringwire.RingAdminRequest, error) {
 		Fields: adminFieldsOf(f.Fields), Aggregates: aggregateDeclsOf(f.Aggregates), Add: adminFieldsOf(f.Add), Drop: f.Drop,
 		ExpireField: f.ExpireField, ExpirePaths: f.ExpirePaths, DropExpire: f.DropExpire, Slot: f.Slot, Anyway: f.Anyway,
 		Confirm: f.Confirm, ExpectBucketID: f.ExpectBucketID, To: f.To, Limit: f.Limit, Cursor: cursor,
-		NodeID: f.NodeID, DataAddr: f.DataAddr, Witness: f.Witness, AcceptLoss: f.AcceptLoss, KeyID: f.KeyID,
+		NodeID: f.NodeID, DataAddr: f.DataAddr, Witness: f.Witness, AcceptLoss: f.AcceptLoss, KeyID: f.KeyID, Databases: f.Databases,
+	}
+	if admin.Snapshot, err = hexOf("admin.snapshot_hex", f.SnapshotHex); err != nil {
+		return ringwire.RingAdminRequest{}, err
+	}
+	if f.Set != nil {
+		admin.StaleReads = f.Set.StaleReads
 	}
 	if f.User != nil {
 		user, err := f.User.ringUser()
@@ -861,6 +885,20 @@ func hexOf(member, text string) ([]byte, error) {
 		return nil, fmt.Errorf("%s is not hex: %w", member, err)
 	}
 	return raw, nil
+}
+
+// sessionIDOf decodes a 16-byte dump session id.
+func sessionIDOf(text string) ([16]byte, error) {
+	var id [16]byte
+	raw, err := hexOf("snapshot_hex", text)
+	if err != nil {
+		return id, err
+	}
+	if len(raw) != len(id) {
+		return id, fmt.Errorf("snapshot_hex is %d bytes and a dump session id is 16; send the 32 hex digits of dump_open's snapshot", len(raw))
+	}
+	copy(id[:], raw)
+	return id, nil
 }
 
 // leaseOf decodes a 16-byte lease id or nonce, naming the member in a refusal.

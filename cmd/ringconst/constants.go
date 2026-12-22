@@ -183,7 +183,7 @@ func currentRingConstants(sourceDir string) (ringConstants, error) {
 		return ringConstants{}, err
 	}
 
-	codes := make([]ringCode, 0, 33)
+	codes := make([]ringCode, 0, 34)
 	for _, code := range ringwire.Codes() {
 		codes = append(codes, ringCode{Value: int64(code), Name: code.String(), Exit: code.Exit(), Ring: code >= ringwire.CodeDocumentExists})
 	}
@@ -267,6 +267,7 @@ func currentRingConstants(sourceDir string) (ringConstants, error) {
 			{"MaxAfter", ringwire.MaxAfter},
 			{"MaxBatchOps", ringwire.MaxBatchOps},
 			{"MaxEncodedID", ringwire.MaxEncodedID},
+			{"MaxDumpDatabases", ringwire.MaxDumpDatabases},
 			{"MaxExpandFields", ringwire.MaxExpandFields},
 			{"MaxFields", ringwire.MaxFields},
 			{"MaxGetManyKeys", ringwire.MaxGetManyKeys},
@@ -308,12 +309,15 @@ func currentRingConstants(sourceDir string) (ringConstants, error) {
 				{"AdminShowDatabases", ringwire.AdminShowDatabases}, {"AdminDescribeDatabase", ringwire.AdminDescribeDatabase},
 				{"AdminDescribeNode", ringwire.AdminDescribeNode}, {"AdminAlterDatabase", ringwire.AdminAlterDatabase},
 				{"AdminSyncDatabase", ringwire.AdminSyncDatabase},
+				{"AdminDumpOpen", ringwire.AdminDumpOpen}, {"AdminDumpKeepalive", ringwire.AdminDumpKeepalive},
+				{"AdminDumpClose", ringwire.AdminDumpClose},
 				{"AdminJoin", ringwire.AdminJoin},
 				{"AdminPromote", ringwire.AdminPromote}, {"AdminLeave", ringwire.AdminLeave},
 				{"AdminRemoveNode", ringwire.AdminRemoveNode}, {"AdminReplaceNode", ringwire.AdminReplaceNode},
 				{"AdminSeedingStatus", ringwire.AdminSeedingStatus}, {"AdminSeedingRetry", ringwire.AdminSeedingRetry},
 				{"AdminSeedingForget", ringwire.AdminSeedingForget},
 				{"AdminUpgradeStatus", ringwire.AdminUpgradeStatus}, {"AdminFinalize", ringwire.AdminFinalize},
+				{"AdminAlterCluster", ringwire.AdminAlterCluster},
 				{"AdminCreateUser", ringwire.AdminCreateUser}, {"AdminAlterUser", ringwire.AdminAlterUser},
 				{"AdminDropUser", ringwire.AdminDropUser}, {"AdminGrantRole", ringwire.AdminGrantRole},
 				{"AdminRevokeRole", ringwire.AdminRevokeRole}, {"AdminShowUsers", ringwire.AdminShowUsers},

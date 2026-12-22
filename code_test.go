@@ -65,6 +65,7 @@ var specCodes = []specCode{
 	{CodeSeedHeld, "SEED_HELD", 0x2A, 8},
 	{CodeUserExists, "USER_EXISTS", 0x2B, 2},
 	{CodeStopping, "STOPPING", 0x2C, 8},
+	{CodeSnapshotEnded, "SNAPSHOT_ENDED", 0x2D, 2},
 }
 
 // specCondition is one text of conventions "Errors" (and the six queries
@@ -158,6 +159,7 @@ var specConditions = []specCondition{
 	{CodeSchemaNotCurrent, CondSchemaNotCurrentRead, KindCLI},
 	{CodeDeclUnavailable, CondDeclHolderSilent, KindCLI},
 	{CodeStopping, CondNodeStopping, KindCLI},
+	{CodeSnapshotEnded, CondSnapshotEnded, KindNone},
 }
 
 // TestErrorCodesAreUnique is the guard for "no code appears twice": the

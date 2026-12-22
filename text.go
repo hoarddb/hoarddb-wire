@@ -119,6 +119,9 @@ const (
 	// CondNodeStopping is STOPPING: a node in a clean stop orders no new writes while its copies
 	// catch up with what it already acknowledged.
 	CondNodeStopping
+	// CondSnapshotEnded is SNAPSHOT_ENDED: a read or keepalive through a dump snapshot the node no
+	// longer holds, with why it ended and the advice for that reason, which may be empty.
+	CondSnapshotEnded
 )
 
 // Kind says what a text's fix is, so the grammar check knows what to hold it
@@ -341,6 +344,9 @@ var refusalTexts = map[Code]map[Condition]conditionText{
 	},
 	CodeStopping: {
 		CondNodeStopping: {KindCLI, `node <node> is stopping and orders no new writes while its copies catch up with what it has already acknowledged (stop_drain_ms <ms>). This attempt was not written. Send the write again with the same request id, which is safe: <node> answers again after it restarts, and the cluster moves its slots to another copy once it is committed down. Run 'nodes' to see where <node> stands`},
+	},
+	CodeSnapshotEnded: {
+		CondSnapshotEnded: {KindNone, `dump snapshot <id> is no longer held by node <node>: <reason>. Nothing was read. Run the dump again<fix>.`},
 	},
 	CodeCorruptKey: {
 		CondCorruptKey: {KindNone, `the store holds a key in bucket id <bucket_id> whose id component does not decode: unknown tag 0x<tag> at offset <offset>, so this node's store is damaged; nothing was changed`},

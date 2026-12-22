@@ -55,6 +55,7 @@ var pinnedLimits = []struct {
 	{"VerbArgDepth", VerbArgDepth, 8},
 	{"MaxGuardTerms", MaxGuardTerms, 16},
 	{"MaxExpandFields", MaxExpandFields, 8},
+	{"MaxDumpDatabases", MaxDumpDatabases, 256},
 	{"MaxOptionsTrailer", MaxOptionsTrailer, 4096},
 	{"MaxNodeText", MaxNodeText, 256},
 	{"MaxRingErrorPayload", MaxRingErrorPayload, 69632},

@@ -311,7 +311,7 @@ func TestRingConstantsMatchTheWireModule(t *testing.T) {
 	})
 
 	t.Run("codes", func(t *testing.T) {
-		// code.go: the 6 legacy numbers and the 27 ring codes 0x12 to 0x2C, with the exit
+		// code.go: the 6 legacy numbers and the 28 ring codes 0x12 to 0x2D, with the exit
 		// status the CLI uses (2 a mistake the caller can correct, 8 a condition that clears
 		// by retrying, 0 node to node only).
 		type codeRow struct {
@@ -331,6 +331,7 @@ func TestRingConstantsMatchTheWireModule(t *testing.T) {
 			{0x24, "RESERVED_NAME", 2}, {0x25, "BUCKET_ID_COLLISION", 8}, {0x26, "SEED_NOT_HELD", 2},
 			{0x27, "REPLACE_TARGET_HAS_DATA", 8}, {0x28, "MINT_FAILED", 8}, {0x29, "CORRUPT_KEY", 2},
 			{0x2A, "SEED_HELD", 8}, {0x2B, "USER_EXISTS", 2}, {0x2C, "STOPPING", 8},
+			{0x2D, "SNAPSHOT_ENDED", 2},
 		}
 		if len(file.Codes) != len(want) {
 			t.Errorf("codes holds %d rows, want %d: a driver has one error class per code and the range is fixed", len(file.Codes), len(want))
@@ -352,12 +353,12 @@ func TestRingConstantsMatchTheWireModule(t *testing.T) {
 				t.Errorf("code %s exits %d in the file and %d on the wire", row.name, code.Exit, row.exit)
 			}
 			if want := row.value >= 0x12; code.Ring != want {
-				t.Errorf("code %s has ring %v, want %v: 0x12 to 0x2C are this design's, 0x01 to 0x10 the product's", row.name, code.Ring, want)
+				t.Errorf("code %s has ring %v, want %v: 0x12 to 0x2D are this design's, 0x01 to 0x10 the product's", row.name, code.Ring, want)
 			}
 		}
 		for value, code := range got {
-			if value < 0x01 || value > 0x2C {
-				t.Errorf("codes carries %#02x %s, outside the registered range 0x01 to 0x2C", value, code.Name)
+			if value < 0x01 || value > 0x2D {
+				t.Errorf("codes carries %#02x %s, outside the registered range 0x01 to 0x2D", value, code.Name)
 			}
 		}
 	})
@@ -1001,6 +1002,51 @@ var transcribedDocuments = map[string][]wireMember{
 		{"cmd", "string", false, false, "", ""},
 		{"to", "int32", false, false, "", ""},
 	},
+	"adminAlterClusterDoc": {
+		{"cmd", "string", false, false, "", ""},
+		{"set", "document", false, false, "", "adminClusterSetDoc"},
+	},
+	"adminClusterSetDoc": {
+		{"stale_reads", "bool", false, false, "", ""},
+	},
+	"adminClusterReplyDoc": {
+		{"cmd", "string", false, false, "", ""},
+		{"node_id", "string", false, false, "", ""},
+		{"state_seq", "int64", false, false, "", ""},
+		{"settings", "array", false, true, "document", "adminSettingsRowDoc"},
+	},
+	"adminDumpOpenDoc": {
+		{"cmd", "string", false, false, "", ""},
+		{"databases", "array", true, false, "string", ""},
+	},
+	"adminDumpSnapshotDoc": {
+		{"cmd", "string", false, false, "", ""},
+		{"snapshot", "binary", false, false, "", ""},
+	},
+	"adminDumpOpenReplyDoc": {
+		{"cmd", "string", false, false, "", ""},
+		{"snapshot", "binary", false, false, "", ""},
+		{"snapshot_epoch", "int64", false, false, "", ""},
+		{"nodes", "int32", false, false, "", ""},
+		{"expires_ms", "int64", false, false, "", ""},
+		{"idle_ms", "int32", false, false, "", ""},
+	},
+	"adminDumpKeepaliveReplyDoc": {
+		{"cmd", "string", false, false, "", ""},
+		{"nodes", "int32", false, false, "", ""},
+		{"expires_ms", "int64", false, false, "", ""},
+	},
+	"adminDumpCloseReplyDoc": {
+		{"cmd", "string", false, false, "", ""},
+		{"nodes", "int32", false, false, "", ""},
+	},
+	"adminSettingsRowDoc": {
+		{"key", "string", false, false, "", ""},
+		{"value", "bool", false, false, "", ""},
+		{"was", "bool", false, false, "", ""},
+		{"default", "bool", false, false, "", ""},
+		{"source", "string", false, false, "", ""},
+	},
 	"adminMemberRemoveDoc": {
 		{"cmd", "string", false, false, "", ""},
 		{"node_id", "string", false, false, "", ""},
@@ -1056,10 +1102,20 @@ var transcribedDocuments = map[string][]wireMember{
 		{"cluster_version", "int32", true, false, "", ""},
 		{"password_key", "string", true, false, "", ""},
 		{"catch_up", "document", true, false, "", "adminCatchUpDoc"},
+		{"stale_reads", "bool", true, false, "", ""},
+		{"waiting", "int64", true, false, "", ""},
+		{"waiting_for", "string", true, false, "", ""},
+		{"waiting_left_ms", "int64", true, false, "", ""},
+		{"waiting_members", "array", true, false, "document", "adminWaitingMemberDoc"},
 		{"host", "document", true, false, "", "adminHostDoc"},
 	},
 	"adminNodeRequestDoc": {
 		{"cmd", "string", false, false, "", ""},
+	},
+	"adminWaitingMemberDoc": {
+		{"member", "string", false, false, "", ""},
+		{"pairs", "int64", false, false, "", ""},
+		{"left_ms", "int64", false, false, "", ""},
 	},
 	"adminReplyAggregateDoc": {
 		{"store", "string", false, false, "", ""},
@@ -1179,10 +1235,12 @@ var transcribedDocuments = map[string][]wireMember{
 		{"epoch", "int64", true, false, "", ""},
 		{"local", "bool", true, false, "", ""},
 		{"expand", "array", true, false, "document", "ringExpandDoc"},
+		{"snapshot", "binary", true, false, "", ""},
 	},
 	"ringOptionsDoc": {
 		{"local", "bool", true, false, "", ""},
 		{"expand", "array", true, false, "document", "ringExpandDoc"},
+		{"snapshot", "binary", true, false, "", ""},
 	},
 	"staleEpochDetailDoc": {
 		{"epoch", "int64", false, false, "", ""},

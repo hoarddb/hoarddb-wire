@@ -675,6 +675,9 @@ func ringListJSON(list ringwire.RingListRequest) (ringJSONObject, error) {
 	if len(expand) > 0 {
 		object = object.member("expand", expand)
 	}
+	if list.Options.Pinned() {
+		object = object.member("snapshot_hex", hex.EncodeToString(list.Options.Snapshot[:]))
+	}
 	return object, nil
 }
 
@@ -816,6 +819,9 @@ func ringOptionsJSON(options ringwire.RingReadOptions) (ringJSONObject, error) {
 	if len(expand) > 0 {
 		object = object.member("expand", expand)
 	}
+	if options.Pinned() {
+		object = object.member("snapshot_hex", hex.EncodeToString(options.Snapshot[:]))
+	}
 	return object, nil
 }
 
@@ -874,6 +880,13 @@ func ringAdminJSON(admin ringwire.RingAdminRequest) ringJSONObject {
 	object = object.memberWhen(admin.Confirm != "", "confirm", admin.Confirm)
 	object = object.memberWhen(admin.ExpectBucketID != 0, "expect_bucket_id", admin.ExpectBucketID)
 	object = object.memberWhen(admin.To != 0, "to", admin.To)
+	object = object.hexMember("snapshot_hex", admin.Snapshot)
+	if admin.Databases != nil {
+		object = object.member("databases", admin.Databases)
+	}
+	if admin.StaleReads != nil {
+		object = object.member("set", ringJSONObject{}.member("stale_reads", *admin.StaleReads))
+	}
 	object = object.memberWhen(admin.Limit != nil, "limit", admin.Limit)
 	object = object.hexMember("cursor_hex", admin.Cursor)
 	object = object.memberWhen(admin.NodeID != "", "node_id", admin.NodeID)

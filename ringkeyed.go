@@ -233,6 +233,10 @@ func ringCheckWrite(op Op) error {
 	return nil
 }
 
+// unpinnedReads names the read classes that take no dump snapshot, for the refusal of one.
+var unpinnedReads = map[byte]string{RingClassPeek: "peek", RingClassLeaseGet: "lease_get", RingClassStoreGet: "store_get",
+	RingClassNearest: "nearest", RingClassAggregate: "aggregate"}
+
 func ringCheckRead(read RingRead) error {
 	if !ringClassIsRead(read.Class) {
 		return ClassRefusal(read.Class)
@@ -284,7 +288,9 @@ func ringCheckRead(read RingRead) error {
 		return Refusal("the store_get key is not valid UTF-8. Nothing was read. Send a key and an entry id as text; encode binary values as hex or base64 first")
 	case !usesKey && read.Key != "":
 		return Refusal("read class 0x%02x names no element key; drop %q (only a store_get, 0x%02x, carries one)", read.Class, read.Key, RingClassStoreGet)
-	case !ringClassCarriesOptions(read.Class) && !read.Options.Empty():
+	case read.Options.Pinned() && !ringClassTakesSnapshot(read.Class):
+		return snapshotUnserved(unpinnedReads[read.Class])
+	case !ringClassCarriesOptions(read.Class) && (read.Options.Local || len(read.Options.Expand) > 0):
 		return Refusal("read class 0x%02x takes no options; drop local and expand (only get 0x81, store list 0x83 and get_fields 0x89 carry them)", read.Class)
 	case read.Class == RingClassAggregate && read.Limit > AggregateMaxLimit:
 		return Refusal("an aggregate read asks for limit %d and it must be 0 (the default 100) to %d", read.Limit, AggregateMaxLimit)
@@ -584,11 +590,15 @@ func decodeRingRead(body []byte) (RingRead, error) {
 		}
 		read.Nearest, rest = nearest, remaining
 	}
-	if ringClassCarriesOptions(read.Class) {
+	if ringClassTakesSnapshot(read.Class) {
 		options, used, err := DecodeRingReadOptions(rest)
 		if err != nil {
 			return RingRead{}, err
 		}
+		read.Options, rest = options, rest[used:]
+	} else if options, used, err := DecodeRingReadOptions(rest); len(rest) != 0 && err == nil && options.Pinned() {
+		// A class that takes no snapshot is still read for one, so the refusal names the verb
+		// instead of the bytes after its last field.
 		read.Options, rest = options, rest[used:]
 	}
 	if len(rest) != 0 && read.Class == RingClassLeaseGet {

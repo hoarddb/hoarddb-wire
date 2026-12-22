@@ -402,6 +402,31 @@ var inputRows = []inputRow{
 		oracle: oracleRow{file: "golden", row: "admin/finalize"},
 	},
 	{
+		name:   "admin/alter-cluster-stale-reads-on",
+		input:  `{"opcode":221,"admin":{"cmd":"alter_cluster","set":{"stale_reads":true}}}`,
+		oracle: oracleRow{file: "vectors", row: "ring admin: turn stale_reads on"},
+	},
+	{
+		name:   "admin/dump-open-databases",
+		input:  `{"opcode":221,"admin":{"cmd":"dump_open","databases":["app","billing"]}}`,
+		oracle: oracleRow{file: "vectors", row: "ring admin: open a dump snapshot of two databases"},
+	},
+	{
+		name:   "admin/dump-keepalive",
+		input:  `{"opcode":221,"admin":{"cmd":"dump_keepalive","snapshot_hex":"9f2c51e007bd4a88b1360d74ca15ee63"}}`,
+		oracle: oracleRow{file: "vectors", row: "ring admin: keep a dump snapshot alive"},
+	},
+	{
+		name:   "admin/dump-close",
+		input:  `{"opcode":221,"admin":{"cmd":"dump_close","snapshot_hex":"9f2c51e007bd4a88b1360d74ca15ee63"}}`,
+		oracle: oracleRow{file: "vectors", row: "ring admin: close a dump snapshot"},
+	},
+	{
+		name:   "list/dump-snapshot",
+		input:  `{"opcode":218,"list":{"database":"app","bucket":"User","snapshot_hex":"9f2c51e007bd4a88b1360d74ca15ee63"}}`,
+		oracle: oracleRow{file: "vectors", row: "ring list: a page through a dump snapshot"},
+	},
+	{
 		name:   "admin/remove-node-accept-loss",
 		input:  `{"opcode":221,"admin":{"cmd":"remove_node","node_id":"node-b","accept_loss":true}}`,
 		oracle: oracleRow{file: "golden", row: "admin/remove-node-accept-loss"},
@@ -590,6 +615,10 @@ var adminCommandRows = map[string]string{
 	"seeding_forget":    "admin/seeding-forget-anyway",
 	"upgrade_status":    "admin/upgrade-status",
 	"finalize":          "admin/finalize",
+	"alter_cluster":     "admin/alter-cluster-stale-reads-on",
+	"dump_open":         "admin/dump-open-databases",
+	"dump_keepalive":    "admin/dump-keepalive",
+	"dump_close":        "admin/dump-close",
 }
 
 func TestRingvecEncodesEveryAdminCommand(t *testing.T) {
