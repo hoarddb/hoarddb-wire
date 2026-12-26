@@ -47,6 +47,9 @@ const (
 	RingClassGetFields byte = 0x89
 	// RingClassNearest reads the elements of one store field closest to a query vector. Its
 	// form after the field id is [metric:1][k:1][name len:1][name][vector len:2][vector bytes].
+	// With the 0x00 marker in place of the document id it is a bucket-wide nearest: the field id
+	// names a vector field of the documents, the name length is 0 and [filter len:4][filter]
+	// follows the vector.
 	RingClassNearest byte = 0x8A
 	// RingClassAggregate reads one maintained aggregate of one store field, or describes them
 	// all. It is 0x8B because 0x8A is a nearest. Its form after the field id is
@@ -141,13 +144,23 @@ type RingRead struct {
 	Aggregate *RingAggregateRead
 }
 
-// RingNearest is the form of a RingClassNearest. Every member is required; the client resolves
-// its defaults (k 10, metric cosine, field "Vector") before encoding.
+// RingNearest is the form of a RingClassNearest. It has two forms, told apart by the document id.
+// With one it searches the elements of that document's store field: Field names the element key
+// that holds the vector and Filter is nil. With no document id (RingRead.EncID nil, the 0x00
+// marker on the wire) it is a bucket-wide nearest: the read's field id names a vector field of
+// the documents, Field is empty and Filter may narrow the documents. The client resolves its
+// defaults (k 10, metric cosine, field "Vector") before encoding.
 type RingNearest struct {
 	Metric byte   // RingMetricCosine, RingMetricDot or RingMetricL2
 	K      uint8  // 1 to MaxPeek
-	Field  string // 1 to 255 bytes of valid UTF-8, one top-level key of the element
+	Field  string // with a document id, 1 to 255 bytes of valid UTF-8; empty in the bucket form
 	Vector []byte // 4 to 16384 bytes, a multiple of 4
+	Filter []byte // the bucket form only: nil for every document, or one BSON document of equality matches
+}
+
+// IsBucketNearest reports whether read is the bucket form of a nearest: no document id.
+func IsBucketNearest(read RingRead) bool {
+	return read.Class == RingClassNearest && read.EncID == nil
 }
 
 // RingKeyedRequest is one RING_KEYED payload. Read is set for a read class and Op
@@ -244,8 +257,22 @@ func ringCheckRead(read RingRead) error {
 	if read.DeclVersion < 0 || read.SchemaVersionSeen < 0 {
 		return Refusal("read class 0x%02x carries a negative version (declaration %d, schema seen %d); versions are int64 counters from 0", read.Class, read.DeclVersion, read.SchemaVersionSeen)
 	}
-	if err := ringCheckEncID(read.EncID); err != nil {
+	if err := CheckAggregate(read); err != nil {
 		return err
+	}
+	switch aggregateRead := read.Class == RingClassAggregate; {
+	case aggregateRead && IsBucketAggregateKind(read.Aggregate.Kind):
+		if read.EncID != nil {
+			return Refusal("an aggregate read of kind %d spans the whole bucket and carries no document id; send the 0x00 marker in place of one", read.Aggregate.Kind)
+		}
+	case aggregateRead && read.EncID == nil:
+		return Refusal("an aggregate read of kind %d reads one document and needs its document id; the 0x00 marker is only for bucket kinds 4 to 6. Send the document id's EncodeComponent encoding", read.Aggregate.Kind)
+	case IsBucketNearest(read):
+		// No document id to check; ringCheckNearest holds the bucket form to its rules.
+	default:
+		if err := ringCheckEncID(read.EncID); err != nil {
+			return err
+		}
 	}
 	usesFields := read.Class == RingClassGetFields
 	usesField := read.Class != RingClassGet && !usesFields
@@ -257,9 +284,6 @@ func ringCheckRead(read RingRead) error {
 		maxLimit = MaxPeek
 	}
 	if err := ringCheckNearest(read); err != nil {
-		return err
-	}
-	if err := CheckAggregate(read); err != nil {
 		return err
 	}
 	switch {
@@ -292,8 +316,6 @@ func ringCheckRead(read RingRead) error {
 		return snapshotUnserved(unpinnedReads[read.Class])
 	case !ringClassCarriesOptions(read.Class) && (read.Options.Local || len(read.Options.Expand) > 0):
 		return Refusal("read class 0x%02x takes no options; drop local and expand (only get 0x81, store list 0x83 and get_fields 0x89 carry them)", read.Class)
-	case read.Class == RingClassAggregate && read.Limit > AggregateMaxLimit:
-		return Refusal("an aggregate read asks for limit %d and it must be 0 (the default 100) to %d", read.Limit, AggregateMaxLimit)
 	case usesLimit && read.Class != RingClassAggregate && (read.Limit < 1 || read.Limit > maxLimit):
 		return Refusal("read class 0x%02x asks for %s %d and it must be 1 to %d", read.Class, ringLimitName(read.Class), read.Limit, maxLimit)
 	case !usesLimit && read.Limit != 0:
@@ -317,12 +339,16 @@ func ringCheckNearest(read RingRead) error {
 		return nil
 	case nearest == nil:
 		return Refusal("a nearest names a query and this one has none. Send the metric, k, field name and vector")
+	case read.EncID == nil && nearest.Field != "":
+		return Refusal("a bucket-wide nearest (the 0x00 marker in place of a document id) searches the vector field its field id names and names no element field; this one names %q. Send a name length of 0, or send a document id to search that document's store", nearest.Field)
+	case read.EncID != nil && nearest.Filter != nil:
+		return Refusal("a nearest of one document's store takes no filter; drop it, or send the 0x00 marker in place of the document id to search the whole bucket with a filter")
 	case nearest.Metric < RingMetricCosine || nearest.Metric > RingMetricL2:
 		return Refusal("a nearest names metric 0x%02x; send 0x01 (cosine), 0x02 (dot) or 0x03 (l2)", nearest.Metric)
 	case nearest.K < 1 || nearest.K > MaxPeek:
 		return Refusal("a nearest asks for k %d and it must be 1 to %d", nearest.K, MaxPeek)
-	case len(nearest.Field) < 1 || len(nearest.Field) > MaxNearestName || !utf8.ValidString(nearest.Field):
-		return Refusal("a nearest names its vector field in %d bytes of valid UTF-8 and it must be 1 to %d bytes", len(nearest.Field), MaxNearestName)
+	case read.EncID != nil && (len(nearest.Field) < 1 || len(nearest.Field) > MaxNearestName || !utf8.ValidString(nearest.Field)):
+		return Refusal("a nearest names its vector field in %d bytes of valid UTF-8 and it must be 1 to %d bytes (only a bucket-wide nearest, with the 0x00 marker in place of the document id, names none)", len(nearest.Field), MaxNearestName)
 	case len(nearest.Vector) < 4 || len(nearest.Vector) > MaxNearestVector || len(nearest.Vector)%4 != 0:
 		return Refusal("a nearest vector is %d bytes; send 4 to %d bytes, a multiple of 4 (little-endian float32 values)", len(nearest.Vector), MaxNearestVector)
 	}
@@ -332,11 +358,19 @@ func ringCheckNearest(read RingRead) error {
 			return Refusal("a nearest vector holds a NaN or infinite value at element %d; send finite float32 values", i/4)
 		}
 	}
+	// A filter that is empty but not nil is refused here: the wire writes both as length 0 and
+	// the server reads that as no filter.
+	if nearest.Filter == nil {
+		return nil
+	}
+	if _, err := bson.Validate(nearest.Filter, bson.Limits{Depth: ringListDepth, Size: MaxAggregateFilterBytes}); err != nil {
+		return Refusal("the filter of a bucket-wide nearest is not a valid BSON document of at most %d bytes: %v. Send one document of equality matches such as {Lang: \"en\"}, or leave filter out to search every document", MaxAggregateFilterBytes, err)
+	}
 	return nil
 }
 
 // CheckAggregate holds the aggregate form to its rules: present exactly on an aggregate read,
-// a kind from 0 to 3, and the paths each kind names and no others.
+// a kind from 0 to 6, and the paths, limit, cursor and filter each kind takes.
 func CheckAggregate(read RingRead) error {
 	aggregate := read.Aggregate
 	switch {
@@ -345,19 +379,77 @@ func CheckAggregate(read RingRead) error {
 	case read.Class != RingClassAggregate:
 		return nil
 	case aggregate == nil:
-		return Refusal("an aggregate read names a kind and this one has none. Send 0 (describe), 1 (sum), 2 (sum by) or 3 (count by)")
-	case aggregate.Kind > AggregateReadCountBy:
-		return Refusal("an aggregate read names kind %d; send 0 (describe), 1 (sum), 2 (sum by) or 3 (count by)", aggregate.Kind)
+		return Refusal("an aggregate read names a kind and this one has none. Send 0 (describe), 1 (sum), 2 (sum by), 3 (count by), 4 (bucket sum), 5 (bucket sum by) or 6 (bucket count by)")
+	case aggregate.Kind > AggregateReadBucketCountBy:
+		return Refusal("an aggregate read names kind %d; send 0 (describe), 1 (sum), 2 (sum by), 3 (count by), 4 (bucket sum), 5 (bucket sum by) or 6 (bucket count by)", aggregate.Kind)
 	case len(aggregate.Field) > 255 || len(aggregate.By) > 255:
 		return Refusal("an aggregate path is at most 255 bytes")
-	case aggregate.Kind == AggregateReadDescribe && (aggregate.Field != "" || aggregate.By != ""):
-		return Refusal("a describe names no field or by; drop them")
-	case (aggregate.Kind == AggregateReadSum || aggregate.Kind == AggregateReadSumBy) && aggregate.Field == "":
-		return Refusal("a sum names the element field to sum; send its path")
-	case (aggregate.Kind == AggregateReadSumBy || aggregate.Kind == AggregateReadCountBy) && aggregate.By == "":
-		return Refusal("a by form names the element field to group by; send its path")
-	case aggregate.Kind == AggregateReadSum && aggregate.By != "", aggregate.Kind == AggregateReadCountBy && aggregate.Field != "":
-		return Refusal("this aggregate kind takes no such path; a sum has no by and a count by has no field")
+	}
+	if err := checkAggregatePaths(*aggregate); err != nil {
+		return err
+	}
+	if !IsBucketAggregateKind(aggregate.Kind) {
+		if aggregate.Filter != nil {
+			return Refusal("an aggregate read of kind %d reads one document and takes no filter; drop filter or use the bucket kind (4 to 6)", aggregate.Kind)
+		}
+		if read.Limit > AggregateMaxLimit {
+			return Refusal("an aggregate read asks for limit %d and it must be 0 (the default 100) to %d", read.Limit, AggregateMaxLimit)
+		}
+		return nil
+	}
+	switch {
+	case aggregate.Kind == AggregateReadBucketSum && read.Limit != 0:
+		return Refusal("a bucket sum names no by and takes no limit; leave limit out or send 0")
+	case aggregate.Kind == AggregateReadBucketSum && len(read.After) != 0:
+		return Refusal("a bucket sum names no by and takes no cursor; leave after out")
+	case read.Limit > BucketAggregateMaxLimit:
+		return Refusal("a bucket aggregate page asks for limit %d and it must be 0 (the default 100) to %d", read.Limit, BucketAggregateMaxLimit)
+	}
+	return checkAggregateFilter(aggregate.Filter)
+}
+
+// checkAggregatePaths holds each kind to the paths it names: a describe none, a sum its field, a
+// sum by both, a count by its by.
+func checkAggregatePaths(aggregate RingAggregateRead) error {
+	switch aggregate.Kind {
+	case AggregateReadDescribe:
+		if aggregate.Field != "" || aggregate.By != "" {
+			return Refusal("a describe names no field or by; drop them")
+		}
+	case AggregateReadSum, AggregateReadBucketSum:
+		if aggregate.Field == "" {
+			return Refusal("a sum names the element field to sum; send its path")
+		}
+		if aggregate.By != "" {
+			return Refusal("this aggregate kind takes no such path; a sum has no by and a count by has no field")
+		}
+	case AggregateReadSumBy, AggregateReadBucketSumBy:
+		if aggregate.Field == "" {
+			return Refusal("a sum names the element field to sum; send its path")
+		}
+		if aggregate.By == "" {
+			return Refusal("a by form names the element field to group by; send its path")
+		}
+	case AggregateReadCountBy, AggregateReadBucketCountBy:
+		if aggregate.Field != "" {
+			return Refusal("this aggregate kind takes no such path; a sum has no by and a count by has no field")
+		}
+		if aggregate.By == "" {
+			return Refusal("a by form names the element field to group by; send its path")
+		}
+	}
+	return nil
+}
+
+// checkAggregateFilter validates the filter of a bucket-wide aggregate read: nil, or one BSON
+// document inside the bounds the server holds it to. A filter that is empty but not nil is
+// refused, because the wire writes both as length 0 and the server reads that as no filter.
+func checkAggregateFilter(filter []byte) error {
+	if filter == nil {
+		return nil
+	}
+	if _, err := bson.Validate(filter, bson.Limits{Depth: ringListDepth, Size: MaxAggregateFilterBytes}); err != nil {
+		return Refusal("the aggregate filter is not a valid BSON document of at most %d bytes: %v. Send one document of equality matches such as {City: \"Oslo\"}, or leave filter out to read every document", MaxAggregateFilterBytes, err)
 	}
 	return nil
 }
@@ -382,10 +474,23 @@ func EncodeRingRead(read RingRead) ([]byte, error) {
 	if err := ringCheckRead(read); err != nil {
 		return nil, err
 	}
-	out := make([]byte, 0, 1+HeaderLen+len(read.EncID)+8+len(read.After)+len(read.Lease)+len(read.Key))
+	bucketAggregate := read.Class == RingClassAggregate && IsBucketAggregateKind(read.Aggregate.Kind)
+	bucketNearest := IsBucketNearest(read)
+	filterBytes := 0
+	if bucketAggregate {
+		filterBytes = 4 + len(read.Aggregate.Filter)
+	}
+	if read.Class == RingClassNearest {
+		filterBytes = 5 + len(read.Nearest.Field) + len(read.Nearest.Vector) + 4 + len(read.Nearest.Filter)
+	}
+	out := make([]byte, 0, 1+HeaderLen+len(read.EncID)+8+len(read.After)+len(read.Lease)+len(read.Key)+filterBytes)
 	out = append(out, read.Class)
 	out = appendRingHeader(out, read.BucketID, read.DeclVersion, read.SchemaVersionSeen)
-	out = append(out, read.EncID...)
+	if bucketAggregate || bucketNearest {
+		out = append(out, bucketAggregateMarker)
+	} else {
+		out = append(out, read.EncID...)
+	}
 	if read.Class == RingClassGetFields {
 		out = append(out, byte(len(read.Fields)))
 		for _, name := range read.Fields {
@@ -413,12 +518,20 @@ func EncodeRingRead(read RingRead) ([]byte, error) {
 			out = binary.BigEndian.AppendUint16(out, read.Limit)
 			out = binary.BigEndian.AppendUint16(out, uint16(len(read.After)))
 			out = append(out, read.After...)
+			if bucketAggregate {
+				out = binary.BigEndian.AppendUint32(out, uint32(len(aggregate.Filter)))
+				out = append(out, aggregate.Filter...)
+			}
 		case RingClassNearest:
 			nearest := read.Nearest
 			out = append(out, nearest.Metric, nearest.K, byte(len(nearest.Field)))
 			out = append(out, nearest.Field...)
 			out = binary.BigEndian.AppendUint16(out, uint16(len(nearest.Vector)))
 			out = append(out, nearest.Vector...)
+			if bucketNearest {
+				out = binary.BigEndian.AppendUint32(out, uint32(len(nearest.Filter)))
+				out = append(out, nearest.Filter...)
+			}
 		}
 	}
 	trailer, err := EncodeRingReadOptions(read.Options)
@@ -520,12 +633,20 @@ func decodeRingRead(body []byte) (RingRead, error) {
 		return RingRead{}, Refusal("a client request carries prevEnd %s; only the ordering node sets it. Send 0:0", prevEnd)
 	}
 	rest := body[1+HeaderLen:]
-	width, err := EncodedComponentLen(rest)
-	if err != nil {
-		return RingRead{}, Refusal("document id encoding does not parse: %v", err)
+	marker := len(rest) > 0 && rest[0] == bucketAggregateMarker
+	if marker {
+		if read.Class != RingClassAggregate && read.Class != RingClassNearest {
+			return RingRead{}, Refusal("read class 0x%02x carries the 0x00 document-id marker; only a bucket aggregate read (kind 4 to 6) or a bucket-wide nearest takes it", read.Class)
+		}
+		rest = rest[1:]
+	} else {
+		width, err := EncodedComponentLen(rest)
+		if err != nil {
+			return RingRead{}, Refusal("document id encoding does not parse: %v", err)
+		}
+		read.EncID = bytes.Clone(rest[:width])
+		rest = rest[width:]
 	}
-	read.EncID = bytes.Clone(rest[:width])
-	rest = rest[width:]
 	if read.Class == RingClassGetFields {
 		names, remaining, err := decodeFieldNames(rest)
 		if err != nil {
@@ -581,10 +702,13 @@ func decodeRingRead(body []byte) (RingRead, error) {
 		if err != nil {
 			return RingRead{}, err
 		}
+		if marker && !IsBucketAggregateKind(aggregate.Kind) {
+			return RingRead{}, Refusal("an aggregate read of kind %d carries the 0x00 document-id marker; the marker is only for bucket kinds 4 to 6, and kinds 0 to 3 need a document id", aggregate.Kind)
+		}
 		read.Aggregate, read.Limit, read.After, rest = aggregate, limit, after, remaining
 	}
 	if read.Class == RingClassNearest {
-		nearest, remaining, err := decodeRingNearest(rest)
+		nearest, remaining, err := decodeRingNearest(rest, marker)
 		if err != nil {
 			return RingRead{}, err
 		}
@@ -600,6 +724,9 @@ func decodeRingRead(body []byte) (RingRead, error) {
 		// A class that takes no snapshot is still read for one, so the refusal names the verb
 		// instead of the bytes after its last field.
 		read.Options, rest = options, rest[used:]
+	}
+	if read.Class == RingClassAggregate && !IsBucketAggregateKind(read.Aggregate.Kind) && len(rest) != 0 {
+		return RingRead{}, Refusal("an aggregate read of kind %d reads one document and takes no filter or trailing bytes; %d bytes follow its cursor", read.Aggregate.Kind, len(rest))
 	}
 	if len(rest) != 0 && read.Class == RingClassLeaseGet {
 		return RingRead{}, Refusal("a lease_get ends with the 16-byte lease id a claim returned and %d bytes follow it. Send the 'lease' member of the claim's reply and nothing after it", len(rest))
@@ -646,12 +773,28 @@ func decodeRingAggregate(rest []byte) (*RingAggregateRead, uint16, []byte, []byt
 	if afterLen > 0 {
 		after = bytes.Clone(rest[:afterLen])
 	}
-	return aggregate, limit, after, rest[afterLen:], nil
+	remaining := rest[afterLen:]
+	if IsBucketAggregateKind(aggregate.Kind) {
+		if len(remaining) < 4 {
+			return nil, 0, nil, nil, Refusal("an aggregate read of kind %d needs a 4-byte filter length and %d bytes remain", aggregate.Kind, len(remaining))
+		}
+		filterLen := binary.BigEndian.Uint32(remaining)
+		remaining = remaining[4:]
+		if uint64(filterLen) > uint64(len(remaining)) {
+			return nil, 0, nil, nil, Refusal("the aggregate filter claims %d bytes and %d remain", filterLen, len(remaining))
+		}
+		if filterLen > 0 {
+			aggregate.Filter = bytes.Clone(remaining[:filterLen])
+		}
+		remaining = remaining[filterLen:]
+	}
+	return aggregate, limit, after, remaining, nil
 }
 
-// decodeRingNearest reads the nearest form after the field id. Every length is checked against
-// the bytes left before a slice is taken, so a lying length allocates nothing.
-func decodeRingNearest(rest []byte) (*RingNearest, []byte, error) {
+// decodeRingNearest reads the nearest form after the field id; the bucket form (the 0x00 marker
+// stood in place of the document id) ends with [filterLen:4][filter]. Every length is checked
+// against the bytes left before a slice is taken, so a lying length allocates nothing.
+func decodeRingNearest(rest []byte, bucketForm bool) (*RingNearest, []byte, error) {
 	if len(rest) < 3 {
 		return nil, nil, Refusal("a nearest needs a 1-byte metric, a 1-byte k and a 1-byte name length after the field id and %d bytes remain", len(rest))
 	}
@@ -671,7 +814,21 @@ func decodeRingNearest(rest []byte) (*RingNearest, []byte, error) {
 		return nil, nil, Refusal("a nearest needs its vector after the field id and %d bytes remain", len(rest))
 	}
 	nearest.Vector, rest = bytes.Clone(rest[:vectorLen]), rest[vectorLen:]
-	return nearest, rest, nil
+	if !bucketForm {
+		return nearest, rest, nil
+	}
+	if len(rest) < 4 {
+		return nil, nil, Refusal("a bucket-wide nearest needs a 4-byte filter length after its vector (0 for no filter) and %d bytes remain", len(rest))
+	}
+	filterLen := binary.BigEndian.Uint32(rest)
+	rest = rest[4:]
+	if uint64(filterLen) > uint64(len(rest)) {
+		return nil, nil, Refusal("the filter of a bucket-wide nearest claims %d bytes and %d remain", filterLen, len(rest))
+	}
+	if filterLen > 0 {
+		nearest.Filter = bytes.Clone(rest[:filterLen])
+	}
+	return nearest, rest[filterLen:], nil
 }
 
 // decodeFieldNames reads the names of a get_fields: [count:1] then, per name, [len:1][name].

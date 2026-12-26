@@ -48,8 +48,9 @@ func TestTheAlterClusterRowsDecode(t *testing.T) {
 		t.Fatal(err)
 	}
 	exchanges := map[string]bool{"ring admin: turn stale_reads on": true, "ring admin: turn stale_reads off": false}
-	refused := []string{"ring admin refused: alter cluster of another setting", "ring admin refused: stale_reads as an int32",
-		"ring admin refused: alter cluster with reset", "ring admin refused: alter cluster with an empty set"}
+	refused := []string{"ring admin refused: alter cluster of a duration as an int32", "ring admin refused: stale_reads as an int32",
+		"ring admin refused: alter cluster with a setting both set and reset", "ring admin refused: alter cluster with an empty set",
+		"ring admin refused: not a cluster setting", "ring admin refused: alter cluster settings out of order"}
 	const describe = "ring admin: describe a member while stale_reads is on"
 	seen := 0
 	for _, row := range file.Vectors {
@@ -68,8 +69,8 @@ func TestTheAlterClusterRowsDecode(t *testing.T) {
 		}
 		req, err := DecodeRingAdmin(request)
 		if isRefused {
-			if err == nil || !strings.Contains(err.Error(), "'alter cluster { stale_reads: o") {
-				t.Errorf("%s: DecodeRingAdmin returned %v, want a refusal that names 'alter cluster { stale_reads: on }' or '... off }'", row.Name, err)
+			if err == nil || !strings.Contains(err.Error(), "alter cluster") {
+				t.Errorf("%s: DecodeRingAdmin returned %v, want an alter cluster refusal", row.Name, err)
 			}
 			continue
 		}
@@ -103,8 +104,9 @@ func TestTheAlterClusterRowsDecode(t *testing.T) {
 			t.Errorf("%s: the request does not set stale_reads %t: %+v", row.Name, want, req)
 		}
 		settings := reflect.ValueOf(decoded).FieldByName("Settings")
-		if !settings.IsValid() || settings.IsNil() || settings.Elem().FieldByName("Rows").Len() != 1 ||
-			settings.Elem().FieldByName("Rows").Index(0).FieldByName("Value").Bool() != want {
+		if !settings.IsValid() || settings.IsNil() || settings.Elem().FieldByName("Rows").Len() != 8 ||
+			settings.Elem().FieldByName("Rows").Index(0).FieldByName("Key").String() != "stale_reads" ||
+			settings.Elem().FieldByName("Rows").Index(0).FieldByName("Value").Interface().(bool) != want {
 			t.Errorf("%s: the reply does not answer stale_reads %t: %+v", row.Name, want, decoded)
 		}
 	}

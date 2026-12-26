@@ -29,38 +29,41 @@ func TestAdminCommandsAreTheCommandsRingAdminAccepts(t *testing.T) {
 	zeroSlot := int32(0)
 	staleReadsOn := true
 	requests := map[string]RingAdminRequest{
-		AdminCreateDatabase:   {Cmd: AdminCreateDatabase, Name: "app"},
-		AdminCreateBucket:     {Cmd: AdminCreateBucket, Database: "app", Name: "User", Fields: []RingAdminField{}},
-		AdminAlterBucket:      {Cmd: AdminAlterBucket, Database: "app", Bucket: "User", Add: []RingAdminField{{Name: "Age", Type: "int"}}, Drop: []string{}},
-		AdminDropBucket:       {Cmd: AdminDropBucket, Database: "app", Bucket: "User", Confirm: "User"},
-		AdminDescribeBucket:   {Cmd: AdminDescribeBucket, Database: "app", Bucket: "User"},
-		AdminShowBuckets:      {Cmd: AdminShowBuckets, Database: "app"},
-		AdminShowDatabases:    {Cmd: AdminShowDatabases},
-		AdminDescribeDatabase: {Cmd: AdminDescribeDatabase, Database: "app"},
-		AdminDescribeNode:     {Cmd: AdminDescribeNode},
-		AdminAlterDatabase:    {Cmd: AdminAlterDatabase, Database: "app", RF: rfOf(2)},
-		AdminSeedingStatus:    {Cmd: AdminSeedingStatus},
-		AdminSeedingRetry:     {Cmd: AdminSeedingRetry, Database: "app", Slot: &zeroSlot},
-		AdminSeedingForget:    {Cmd: AdminSeedingForget, Database: "app", Slot: &zeroSlot},
-		AdminUpgradeStatus:    {Cmd: AdminUpgradeStatus},
-		AdminFinalize:         {Cmd: AdminFinalize, To: 8},
-		AdminAlterCluster:     {Cmd: AdminAlterCluster, StaleReads: &staleReadsOn},
-		AdminJoin:             {Cmd: AdminJoin, NodeID: "node-b", DataAddr: "node-b.example:4433"},
-		AdminPromote:          {Cmd: AdminPromote, NodeID: "node-b"},
-		AdminLeave:            {Cmd: AdminLeave, NodeID: "node-b"},
-		AdminRemoveNode:       {Cmd: AdminRemoveNode, NodeID: "node-b"},
-		AdminReplaceNode:      {Cmd: AdminReplaceNode, NodeID: "node-b", DataAddr: "node-b.example:4433"},
-		AdminCreateUser:       u1Requests()[0],
-		AdminAlterUser:        u1Requests()[2],
-		AdminDropUser:         u1Requests()[6],
-		AdminGrantRole:        u1Requests()[8],
-		AdminRevokeRole:       u1Requests()[9],
-		AdminShowUsers:        u1Requests()[10],
-		AdminDescribeUser:     u1Requests()[11],
-		AdminSyncDatabase:     {Cmd: AdminSyncDatabase, Database: "app"},
-		AdminDumpOpen:         {Cmd: AdminDumpOpen, Databases: []string{"app"}},
-		AdminDumpKeepalive:    {Cmd: AdminDumpKeepalive, Snapshot: make([]byte, 16)},
-		AdminDumpClose:        {Cmd: AdminDumpClose, Snapshot: make([]byte, 16)},
+		AdminCreateDatabase:      {Cmd: AdminCreateDatabase, Name: "app"},
+		AdminCreateBucket:        {Cmd: AdminCreateBucket, Database: "app", Name: "User", Fields: []RingAdminField{}},
+		AdminAlterBucket:         {Cmd: AdminAlterBucket, Database: "app", Bucket: "User", Add: []RingAdminField{{Name: "Age", Type: "int"}}, Drop: []string{}},
+		AdminDropBucket:          {Cmd: AdminDropBucket, Database: "app", Bucket: "User", Confirm: "User"},
+		AdminDescribeBucket:      {Cmd: AdminDescribeBucket, Database: "app", Bucket: "User"},
+		AdminShowBuckets:         {Cmd: AdminShowBuckets, Database: "app"},
+		AdminShowDatabases:       {Cmd: AdminShowDatabases},
+		AdminDescribeDatabase:    {Cmd: AdminDescribeDatabase, Database: "app"},
+		AdminDescribeNode:        {Cmd: AdminDescribeNode},
+		AdminAlterDatabase:       {Cmd: AdminAlterDatabase, Database: "app", RF: rfOf(2)},
+		AdminSeedingStatus:       {Cmd: AdminSeedingStatus},
+		AdminSeedingRetry:        {Cmd: AdminSeedingRetry, Database: "app", Slot: &zeroSlot},
+		AdminSeedingForget:       {Cmd: AdminSeedingForget, Database: "app", Slot: &zeroSlot},
+		AdminUpgradeStatus:       {Cmd: AdminUpgradeStatus},
+		AdminFinalize:            {Cmd: AdminFinalize, To: 8},
+		AdminAlterCluster:        {Cmd: AdminAlterCluster, StaleReads: &staleReadsOn},
+		AdminShowClusterSettings: {Cmd: AdminShowClusterSettings},
+		AdminShowMembers:         {Cmd: AdminShowMembers},
+		AdminJoin:                {Cmd: AdminJoin, NodeID: "node-b", DataAddr: "node-b.example:4433"},
+		AdminPromote:             {Cmd: AdminPromote, NodeID: "node-b"},
+		AdminLeave:               {Cmd: AdminLeave, NodeID: "node-b"},
+		AdminRemoveNode:          {Cmd: AdminRemoveNode, NodeID: "node-b"},
+		AdminReplaceNode:         {Cmd: AdminReplaceNode, NodeID: "node-b", DataAddr: "node-b.example:4433"},
+		AdminCreateUser:          u1Requests()[0],
+		AdminAlterUser:           u1Requests()[2],
+		AdminDropUser:            u1Requests()[6],
+		AdminGrantRole:           u1Requests()[8],
+		AdminRevokeRole:          u1Requests()[9],
+		AdminShowUsers:           u1Requests()[10],
+		AdminDescribeUser:        u1Requests()[11],
+		AdminSyncDatabase:        {Cmd: AdminSyncDatabase, Database: "app"},
+		AdminDropDatabase:        {Cmd: AdminDropDatabase, Database: "app", Confirm: "app"},
+		AdminDumpOpen:            {Cmd: AdminDumpOpen, Databases: []string{"app"}},
+		AdminDumpKeepalive:       {Cmd: AdminDumpKeepalive, Snapshot: make([]byte, 16)},
+		AdminDumpClose:           {Cmd: AdminDumpClose, Snapshot: make([]byte, 16)},
 	}
 	commands := AdminCommands()
 	if len(commands) != len(requests) {
@@ -90,13 +93,13 @@ func TestAdminCommandsAreTheCommandsRingAdminAccepts(t *testing.T) {
 			t.Errorf("this test has a request for %q, which AdminCommands does not list", cmd)
 		}
 	}
-	_, err := EncodeRingAdmin(RingAdminRequest{Cmd: "drop_database"})
+	_, err := EncodeRingAdmin(RingAdminRequest{Cmd: "no_such_command"})
 	if err == nil {
-		t.Fatal("drop_database encoded, and it is not an admin command")
+		t.Fatal("no_such_command encoded, and it is not an admin command")
 	}
 	for _, cmd := range commands {
 		if !strings.Contains(err.Error(), cmd) {
-			t.Errorf("the refusal of drop_database (%q) does not name the listed command %q", err, cmd)
+			t.Errorf("the refusal of no_such_command (%q) does not name the listed command %q", err, cmd)
 		}
 	}
 }

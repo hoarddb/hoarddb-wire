@@ -71,6 +71,12 @@ type adminMemberNodeDoc struct {
 	NodeID string `bson:"node_id"`
 }
 
+type adminMemberLeaveDoc struct {
+	Cmd    string `bson:"cmd"`
+	NodeID string `bson:"node_id"`
+	Cancel bool   `bson:"cancel,omitempty"`
+}
+
 type adminMemberReplaceDoc struct {
 	Cmd        string `bson:"cmd"`
 	NodeID     string `bson:"node_id"`
@@ -151,6 +157,9 @@ func checkMembershipRequest(req RingAdminRequest) error {
 	if req.AcceptLoss && req.Cmd != AdminReplaceNode && req.Cmd != AdminRemoveNode {
 		return Refusal("%s takes no accept_loss, which only replace_node and remove_node take. Remove accept_loss", req.Cmd)
 	}
+	if req.Cancel && req.Cmd != AdminLeave {
+		return Refusal("%s takes no cancel, which only leave takes. Remove cancel", req.Cmd)
+	}
 	if req.KeyID != "" && !takesAddr {
 		return Refusal("%s takes no key_id, which only join and replace_node take. Remove key_id", req.Cmd)
 	}
@@ -163,6 +172,8 @@ func membershipDocOf(req RingAdminRequest) any {
 		return adminMemberJoinDoc{Cmd: req.Cmd, NodeID: req.NodeID, DataAddr: req.DataAddr, Witness: req.Witness, KeyID: req.KeyID}
 	case AdminReplaceNode:
 		return adminMemberReplaceDoc{Cmd: req.Cmd, NodeID: req.NodeID, DataAddr: req.DataAddr, AcceptLoss: req.AcceptLoss, KeyID: req.KeyID}
+	case AdminLeave:
+		return adminMemberLeaveDoc{Cmd: req.Cmd, NodeID: req.NodeID, Cancel: req.Cancel}
 	case AdminRemoveNode:
 		return adminMemberRemoveDoc{Cmd: req.Cmd, NodeID: req.NodeID, AcceptLoss: req.AcceptLoss}
 	}
@@ -173,7 +184,7 @@ func membershipDocOf(req RingAdminRequest) any {
 var membershipMembers = map[string][]string{
 	AdminJoin:        {"node_id", "data_addr", "witness", "key_id"},
 	AdminPromote:     {"node_id"},
-	AdminLeave:       {"node_id"},
+	AdminLeave:       {"node_id", "cancel"},
 	AdminRemoveNode:  {"node_id", "accept_loss"},
 	AdminReplaceNode: {"node_id", "data_addr", "accept_loss", "key_id"},
 }
@@ -213,6 +224,12 @@ func unpackMembershipRequest(cmd string, raw []byte) (RingAdminRequest, error) {
 			return bad(err)
 		}
 		return RingAdminRequest{Cmd: cmd, NodeID: doc.NodeID, AcceptLoss: doc.AcceptLoss}, nil
+	case AdminLeave:
+		var doc adminMemberLeaveDoc
+		if err := bson.Unmarshal(raw, &doc); err != nil {
+			return bad(err)
+		}
+		return RingAdminRequest{Cmd: cmd, NodeID: doc.NodeID, Cancel: doc.Cancel}, nil
 	}
 	var doc adminMemberNodeDoc
 	if err := bson.Unmarshal(raw, &doc); err != nil {

@@ -19,11 +19,12 @@ import (
 	"sort"
 )
 
-// Code is one refusal code of the entry-ring. A code
-// is one fact; a code that serves two conditions has two Condition texts.
+// Code is one refusal code of the entry ring. A code is one fact; a code that
+// serves two conditions has two Condition texts.
 type Code uint16
 
-// The refusal codes. 0x01-0x12 are the product's, 0x13-0x2B this design's.
+// The refusal codes. 0x01-0x12 are the product's, 0x13-0x31 this design's. 0x0F is the
+// product's code of the same fact.
 // STALE_INCARNATION has no code: it is refused at the handshake and never
 // surfaced.
 const (
@@ -32,6 +33,7 @@ const (
 	CodeInvalidArgument      Code = 0x04
 	CodeUnavailable          Code = 0x06
 	CodeResultTooLarge       Code = 0x0E
+	CodeDuplicateKey         Code = 0x0F
 	CodeFieldType            Code = 0x10
 	CodeDocumentExists       Code = 0x12
 	CodeNotOwner             Code = 0x13
@@ -61,8 +63,16 @@ const (
 	CodeUserExists           Code = 0x2B
 	CodeStopping             Code = 0x2C
 	// CodeSnapshotEnded refuses a read through a dump snapshot that ended: not transient, the
-	// caller starts its dump again.
+	// dump starts again. Only a pin answers it, and no pin exists below cluster version 8.
 	CodeSnapshotEnded Code = 0x2D
+	CodeClaimExpired  Code = 0x2E
+	CodeClaimPending  Code = 0x2F
+	// CodeEncryptionKeyLost refuses a read or write of an encrypted database whose key no data
+	// member holds any more: not transient, the data is restored from a dump.
+	CodeEncryptionKeyLost Code = 0x30
+	// CodeValueUnreadable refuses a read of a stored value this node could not open. It is never
+	// retried: the value is read through another node.
+	CodeValueUnreadable Code = 0x31
 )
 
 // codeInfo is the name and exit status of a code. Exit 2 is a mistake the
@@ -107,7 +117,12 @@ var codeTable = map[Code]codeInfo{
 	CodeSeedHeld:             {"SEED_HELD", 8},
 	CodeUserExists:           {"USER_EXISTS", 2},
 	CodeStopping:             {"STOPPING", 8},
+	CodeDuplicateKey:         {"DUPLICATE_KEY", 2},
 	CodeSnapshotEnded:        {"SNAPSHOT_ENDED", 2},
+	CodeClaimExpired:         {"CLAIM_EXPIRED", 8},
+	CodeClaimPending:         {"CLAIM_PENDING", 8},
+	CodeEncryptionKeyLost:    {"ENCRYPTION_KEY_LOST", 2},
+	CodeValueUnreadable:      {"VALUE_UNREADABLE", 2},
 }
 
 // Codes returns every registered code in ascending order.
@@ -120,7 +135,7 @@ func Codes() []Code {
 	return all
 }
 
-// String returns the code's registered name, or its number when unregistered.
+// String returns the code's wire name, or its number when unregistered.
 func (c Code) String() string {
 	if info, ok := codeTable[c]; ok {
 		return info.name
@@ -148,7 +163,8 @@ type Error struct {
 func (e *Error) Error() string { return e.Message }
 
 // Detail is the structured part of an error payload that a client acts on,
-// so no driver parses a message. Each code fills only its own shape:
+// so no driver parses a message. Each
+// code fills only its own shape:
 //
 //	NOT_OWNER      Owner, OwnerAddr, Epoch, Slot
 //	STALE_EPOCH    Epoch, Owner, OwnerAddr

@@ -234,6 +234,7 @@ table/code/INVALID_ARGUMENT	table	0004
 table/code/UNAVAILABLE	table	0006
 table/code/RESULT_TOO_LARGE	table	000e
 table/code/FIELD_TYPE	table	0010
+table/code/DUPLICATE_KEY	table	000f
 table/code/DOCUMENT_EXISTS	table	0012
 table/code/NOT_OWNER	table	0013
 table/code/STALE_EPOCH	table	0014
@@ -262,6 +263,10 @@ table/code/SEED_HELD	table	002a
 table/code/USER_EXISTS	table	002b
 table/code/STOPPING	table	002c
 table/code/SNAPSHOT_ENDED	table	002d
+table/code/CLAIM_EXPIRED	table	002e
+table/code/CLAIM_PENDING	table	002f
+table/code/ENCRYPTION_KEY_LOST	table	0030
+table/code/VALUE_UNREADABLE	table	0031
 component/Null	component	10
 keyed/get-id-Null	keyed	00000000000000070000000000000009000005dc811f4a2c9b7de30015000000000000000300000000000000020000000000000000000000000000000010
 component/Bool	component	2001

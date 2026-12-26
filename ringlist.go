@@ -17,6 +17,7 @@ package ringwire
 import (
 	"bytes"
 	"fmt"
+	"unicode/utf8"
 
 	"github.com/hoarddb/hoarddb-bson/bson"
 )
@@ -28,6 +29,19 @@ const MaxName = 1021
 // ringListDepth is the nesting a filter may use: equality matches on scalar fields.
 const ringListDepth = 4
 
+// MaxSortKeys bounds the keys of one sorted list.
+const MaxSortKeys = 4
+
+// MaxSortCursor bounds a sorted list's cursor.
+const MaxSortCursor = 5164
+
+// RingListSort is one key of a sorted list: Field is a declared scalar field or
+// "_id_", and Direction is 1 ascending or -1 descending.
+type RingListSort struct {
+	Field     string
+	Direction int32
+}
+
 // RingListRequest is the RING_LIST body: one BSON document that names a bucket, a filter and a page.
 type RingListRequest struct {
 	// Database and Bucket name the bucket.
@@ -36,6 +50,9 @@ type RingListRequest struct {
 	Filter []byte
 	// Fields names the scalar fields to return besides _id_, or nil for every field.
 	Fields []string
+	// Sort orders the whole bucket before the page: 1 to 4 declared scalar fields or _id_,
+	// each ascending (1) or descending (-1), none twice; nil is the plain list.
+	Sort []RingListSort
 	// Limit is the page size; nil leaves it out and asks for the default. A value below 0
 	// is carried to the node, which refuses it with the registered text of that refusal.
 	Limit *int32
@@ -61,6 +78,7 @@ type ringListDoc struct {
 	Bucket   string          `bson:"bucket"`
 	Filter   bson.Raw        `bson:"filter,omitempty"`
 	Fields   []string        `bson:"fields,omitempty"`
+	Sort     []bson.Raw      `bson:"sort,omitempty"`
 	Limit    *int32          `bson:"limit,omitempty"`
 	Cursor   []byte          `bson:"cursor,omitempty"`
 	Epoch    int64           `bson:"epoch,omitempty"`
@@ -117,17 +135,89 @@ func checkRingList(req RingListRequest) error {
 			return err
 		}
 	}
+	if err := checkRingSort(req.Sort); err != nil {
+		return err
+	}
 	switch {
-	case len(req.Cursor) > MaxAfter:
+	case len(req.Sort) > 0 && len(req.Cursor) > MaxSortCursor:
+		return Refusal("the list cursor is %d bytes and at most %d are taken for a sorted list", len(req.Cursor), MaxSortCursor)
+	case len(req.Sort) == 0 && len(req.Cursor) > MaxAfter:
 		return Refusal("the list cursor is %d bytes and at most %d are taken", len(req.Cursor), MaxAfter)
+	case len(req.Sort) == 0 && len(req.Cursor) >= 30 && req.Cursor[0] == 0x03:
+		return Refusal("this cursor continues a sorted list and this list has no sort. Drop the cursor or send the sort it continues")
 	case req.Epoch < 0:
 		return Refusal("epoch is %d and an epoch counts from 0", req.Epoch)
 	}
 	return checkRingReadOptions(req.Options)
 }
 
+// checkRingSort refuses a sort that is not 1 to 4 keys, each a field name of 1 to
+// 255 bytes of UTF-8, none twice, with direction 1 or -1.
+func checkRingSort(sorts []RingListSort) error {
+	if sorts == nil {
+		return nil
+	}
+	if len(sorts) < 1 || len(sorts) > MaxSortKeys {
+		return Refusal("sort is not a list of 1 to %d fields, each written {<field>: 1} for ascending or {<field>: -1} for descending and none named twice: it holds %d entries. Nothing was read. Run 'db.<bucket>.list({sort: [{<field>: -1}], limit: 100})'", MaxSortKeys, len(sorts))
+	}
+	seen := make(map[string]struct{}, len(sorts))
+	for _, key := range sorts {
+		if len(key.Field) == 0 || len(key.Field) > 255 || !utf8.ValidString(key.Field) {
+			return Refusal("sort is not a list of 1 to %d fields, each written {<field>: 1} for ascending or {<field>: -1} for descending and none named twice: a field name is 1 to 255 bytes of UTF-8. Nothing was read. Run 'db.<bucket>.list({sort: [{<field>: -1}], limit: 100})'", MaxSortKeys)
+		}
+		if _, twice := seen[key.Field]; twice {
+			return Refusal("sort is not a list of 1 to %d fields, each written {<field>: 1} for ascending or {<field>: -1} for descending and none named twice: %q is named twice. Nothing was read. Run 'db.<bucket>.list({sort: [{<field>: -1}], limit: 100})'", MaxSortKeys, key.Field)
+		}
+		seen[key.Field] = struct{}{}
+		if key.Direction != 1 && key.Direction != -1 {
+			return Refusal("sort is not a list of 1 to %d fields, each written {<field>: 1} for ascending or {<field>: -1} for descending and none named twice: the direction of %q is %d. Nothing was read. Run 'db.<bucket>.list({sort: [{<field>: -1}], limit: 100})'", MaxSortKeys, key.Field, key.Direction)
+		}
+	}
+	return nil
+}
+
+func ringSortDocsOf(sorts []RingListSort) ([]bson.Raw, error) {
+	if sorts == nil {
+		return nil, nil
+	}
+	docs := make([]bson.Raw, len(sorts))
+	for index, key := range sorts {
+		raw, err := bson.Marshal(bson.D{{Key: key.Field, Value: key.Direction}})
+		if err != nil {
+			return nil, fmt.Errorf("encoding sort key %d: %w", index, err)
+		}
+		docs[index] = raw
+	}
+	return docs, nil
+}
+
+func ringSortsOf(docs []bson.Raw) ([]RingListSort, error) {
+	if docs == nil {
+		return nil, nil
+	}
+	sorts := make([]RingListSort, len(docs))
+	for index, doc := range docs {
+		elements, err := doc.Elements()
+		if err != nil {
+			return nil, Refusal("sort entry %d is not a document: %v", index, err)
+		}
+		if len(elements) != 1 {
+			return nil, Refusal("sort entry %d holds %d members and each sort entry is one document of exactly one field", index, len(elements))
+		}
+		direction, ok := elements[0].Value().Int32OK()
+		if !ok {
+			return nil, Refusal("sort entry %d names %q and its value is %s; a sort direction is int32 1 ascending or -1 descending", index, elements[0].Key(), elements[0].Value().Type)
+		}
+		sorts[index] = RingListSort{Field: elements[0].Key(), Direction: direction}
+	}
+	return sorts, nil
+}
+
+// ringListDocOf builds the wire document of a request. Its sort keys must already have passed
+// checkRingList, so the single-field BSON documents cannot fail to marshal.
 func ringListDocOf(req RingListRequest) ringListDoc {
-	return ringListDoc{Database: req.Database, Bucket: req.Bucket, Filter: req.Filter, Fields: req.Fields, Limit: req.Limit, Cursor: req.Cursor, Epoch: req.Epoch, Local: req.Options.Local, Expand: ringExpandDocsOf(req.Options.Expand), Snapshot: snapshotMemberOf(req.Options.Snapshot)}
+	sorts, _ := ringSortDocsOf(req.Sort)
+	return ringListDoc{Database: req.Database, Bucket: req.Bucket, Filter: req.Filter, Fields: req.Fields, Sort: sorts, Limit: req.Limit, Cursor: req.Cursor, Epoch: req.Epoch, Local: req.Options.Local, Expand: ringExpandDocsOf(req.Options.Expand), Snapshot: snapshotMemberOf(req.Options.Snapshot)}
 }
 
 // EncodeRingList returns the RING_LIST body for req. It refuses a request DecodeRingList
@@ -148,7 +238,7 @@ func EncodeRingList(req RingListRequest) ([]byte, error) {
 // re-encodes to the same bytes, so a reordered, duplicated or extra member, a widened
 // number and a written default are all refused.
 func DecodeRingList(raw []byte) (RingListRequest, error) {
-	if _, err := bson.Validate(raw, bson.Limits{Depth: ringListDepth + 1, Size: MaxVerbArgBytes + 2*MaxName + MaxAfter + ringMaxFieldsBytes + MaxOptionsTrailer}); err != nil {
+	if _, err := bson.Validate(raw, bson.Limits{Depth: ringListDepth + 1, Size: MaxVerbArgBytes + 2*MaxName + MaxSortCursor + ringMaxFieldsBytes + MaxOptionsTrailer}); err != nil {
 		return RingListRequest{}, Refusal("a list request is not a valid BSON document: %v", err)
 	}
 	// The fields member is judged from the raw document first, so a wrong type or an empty
@@ -167,9 +257,13 @@ func DecodeRingList(raw []byte) (RingListRequest, error) {
 	}
 	var doc ringListDoc
 	if err := bson.Unmarshal(raw, &doc); err != nil {
-		return RingListRequest{}, Refusal("a list request is not the document of a list (database, bucket, filter, fields as an array of strings, limit as int32, cursor as binary, epoch as int64): %v", err)
+		return RingListRequest{}, Refusal("a list request is not the document of a list (database, bucket, filter, fields as an array of strings, sort as an array of single-field documents, limit as int32, cursor as binary, epoch as int64): %v", err)
 	}
-	req := RingListRequest{Database: doc.Database, Bucket: doc.Bucket, Filter: doc.Filter, Fields: doc.Fields, Limit: doc.Limit, Cursor: doc.Cursor, Epoch: doc.Epoch,
+	sorts, err := ringSortsOf(doc.Sort)
+	if err != nil {
+		return RingListRequest{}, err
+	}
+	req := RingListRequest{Database: doc.Database, Bucket: doc.Bucket, Filter: doc.Filter, Fields: doc.Fields, Sort: sorts, Limit: doc.Limit, Cursor: doc.Cursor, Epoch: doc.Epoch,
 		Options: RingReadOptions{Local: doc.Local, Expand: ringExpandSpecsOf(doc.Expand), Snapshot: snapshotIDOf(doc.Snapshot)}}
 	if err := checkRingList(req); err != nil {
 		return RingListRequest{}, err

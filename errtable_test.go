@@ -62,6 +62,7 @@ var errtableCondition = map[string]struct {
 	"RF_UNSUPPORTED (create, voters)":             {CodeRFUnsupported, CondRFUnsupportedCreateVoters},
 	"RF_UNSUPPORTED (create, data members)":       {CodeRFUnsupported, CondRFUnsupportedCreateData},
 	"LEASE_LAPSED":                                {CodeLeaseLapsed, CondLeaseLapsed},
+	"LEASE_LAPSED (never held)":                   {CodeLeaseLapsed, CondLeaseNeverHeld},
 	"EPOCH_FENCED":                                {CodeEpochFenced, CondEpochFenced},
 	"SEQ_GAP":                                     {CodeSeqGap, CondSeqGap},
 	"LOG_BELOW_HORIZON":                           {CodeLogBelowHorizon, CondLogBelowHorizon},
@@ -86,7 +87,15 @@ var errtableCondition = map[string]struct {
 	"SEED_HELD":                                   {CodeSeedHeld, CondSeedHeld},
 	"USER_EXISTS":                                 {CodeUserExists, CondUserExists},
 	"STOPPING":                                    {CodeStopping, CondNodeStopping},
+	"DUPLICATE_KEY":                               {CodeDuplicateKey, CondDuplicateKey},
+	"DUPLICATE_KEY (unique build)":                {CodeDuplicateKey, CondUniqueBuildDuplicate},
 	"SNAPSHOT_ENDED":                              {CodeSnapshotEnded, CondSnapshotEnded},
+	"CLAIM_EXPIRED":                               {CodeClaimExpired, CondClaimExpired},
+	"CLAIM_PENDING":                               {CodeClaimPending, CondClaimPending},
+	"CLAIM_PENDING (expired holder)":              {CodeClaimPending, CondClaimHolderExpired},
+	"ENCRYPTION_KEY_LOST":                         {CodeEncryptionKeyLost, CondEncryptionKeyLost},
+	"VALUE_UNREADABLE":                            {CodeValueUnreadable, CondValueUnreadable},
+	"VALUE_UNREADABLE (newer build)":              {CodeValueUnreadable, CondValueNewerBuild},
 	"UNAVAILABLE (forwarded write, owner unreachable)":         {CodeUnavailable, CondForwardWriteUnreachable},
 	"UNAVAILABLE (forwarded read, owner unreachable)":          {CodeUnavailable, CondForwardReadUnreachable},
 	"UNAVAILABLE (forwarded write, timed out)":                 {CodeUnavailable, CondForwardWriteTimedOut},
@@ -167,9 +176,10 @@ func errtableParse(t *testing.T) []errtableRow {
 		if len(cells) != 5 {
 			t.Fatalf("Errors row has %d cells, want 5: %.80s", len(cells), line)
 		}
+		code := cells[1]
 		row := errtableRow{
 			key:  strings.ReplaceAll(cells[0], "`", ""),
-			code: cells[1],
+			code: code,
 			exit: cells[2],
 			fix:  cells[4],
 		}
@@ -179,8 +189,8 @@ func errtableParse(t *testing.T) []errtableRow {
 		}
 		rows = append(rows, row)
 	}
-	if len(rows) != 51 {
-		t.Fatalf("parsed %d Errors rows from %s, want 51; the table moved or changed shape", len(rows), path)
+	if len(rows) != 60 {
+		t.Fatalf("parsed %d Errors rows from %s, want 60; the table moved or changed shape", len(rows), path)
 	}
 	return rows
 }

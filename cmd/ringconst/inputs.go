@@ -76,7 +76,17 @@ const (
 // gap that adds the codec lands and removes its names here. A listed row that decodes is an error, so
 // a gap cannot land and leave its rows held; a row that does not decode and is not listed is an error
 // too, so a new server command cannot slip in unnoticed.
-var ringRowsAwaitingCodec = map[string]string{}
+var ringRowsAwaitingCodec = map[string]string{
+	"ring list: by a global index":                                          "global-index",
+	"ring list: by a global index, a range, in reverse, one page":           "global-index",
+	"ring list: every bucket of a global index":                             "global-index",
+	"ring count: by a global index":                                         "global-index",
+	"ring admin: create a global index":                                     "global-index",
+	"ring admin: describe a global index":                                   "global-index",
+	"ring admin: show the global indexes of a database":                     "global-index",
+	"ring admin: drop a global index":                                       "global-index",
+	"ring admin refused: a drop global index whose confirm is another name": "global-index",
+}
 
 // ringInputsFile is ring-inputs.json.
 type ringInputsFile struct {
@@ -298,7 +308,7 @@ var ringIntentCases = []ringInputCase{
 	{
 		row: "ring admin refused: an unknown command",
 		input: ringInput{Opcode: ringwire.OpRingAdmin, Admin: &ringwire.RingAdminRequest{
-			Cmd: "drop_database", Name: "app"}},
+			Cmd: "no_such_command", Name: "app"}},
 	},
 	{
 		row: "ring admin refused: a seeding retry without its slot",
@@ -664,6 +674,13 @@ func ringListJSON(list ringwire.RingListRequest) (ringJSONObject, error) {
 	if list.Fields != nil {
 		object = object.member("fields", list.Fields)
 	}
+	if len(list.Sort) > 0 {
+		sort := make([]ringJSONObject, len(list.Sort))
+		for index, key := range list.Sort {
+			sort[index] = ringJSONObject{}.member(key.Field, key.Direction)
+		}
+		object = object.member("sort", sort)
+	}
 	object = object.memberWhen(list.Limit != nil, "limit", list.Limit)
 	object = object.hexMember("cursor_hex", list.Cursor)
 	object = object.memberWhen(list.Epoch != 0, "epoch", list.Epoch)
@@ -709,10 +726,18 @@ func ringReadJSON(read ringwire.RingRead) (ringJSONObject, error) {
 		object = object.member("fields", read.Fields)
 	}
 	if read.Nearest != nil {
-		object = object.member("nearest", ringNearestJSON(*read.Nearest))
+		nearest, err := ringNearestJSON(*read.Nearest)
+		if err != nil {
+			return ringJSONObject{}, err
+		}
+		object = object.member("nearest", nearest)
 	}
 	if read.Aggregate != nil {
-		object = object.member("aggregate", ringAggregateJSON(*read.Aggregate))
+		aggregate, err := ringAggregateJSON(*read.Aggregate)
+		if err != nil {
+			return ringJSONObject{}, err
+		}
+		object = object.member("aggregate", aggregate)
 	}
 	if !read.Options.Empty() {
 		options, err := ringOptionsJSON(read.Options)
@@ -795,18 +820,28 @@ func ringGuardJSON(guard []ringwire.GuardTerm) []ringJSONObject {
 	return rendered
 }
 
-// ringNearestJSON is the query of a nearest.
-func ringNearestJSON(nearest ringwire.RingNearest) ringJSONObject {
-	return ringJSONObject{}.
+// ringNearestJSON is the query of a nearest, with the filter of the bucket form.
+func ringNearestJSON(nearest ringwire.RingNearest) (ringJSONObject, error) {
+	filter, err := documentJSON(nearest.Filter)
+	if err != nil {
+		return ringJSONObject{}, fmt.Errorf("the filter of a bucket-wide nearest: %w", err)
+	}
+	object := ringJSONObject{}.
 		member("metric", nearest.Metric).
 		member("k", nearest.K).
 		member("field", nearest.Field).
 		hexMember("vector_hex", nearest.Vector)
+	return object.memberWhen(filter != nil, "filter", filter), nil
 }
 
-// ringAggregateJSON is the aggregate an aggregate read names.
-func ringAggregateJSON(aggregate ringwire.RingAggregateRead) ringJSONObject {
-	return ringJSONObject{}.member("kind", aggregate.Kind).member("field", aggregate.Field).member("by", aggregate.By)
+// ringAggregateJSON is the aggregate an aggregate read names, with the filter of a bucket kind.
+func ringAggregateJSON(aggregate ringwire.RingAggregateRead) (ringJSONObject, error) {
+	filter, err := documentJSON(aggregate.Filter)
+	if err != nil {
+		return ringJSONObject{}, fmt.Errorf("the filter of an aggregate read of kind %d: %w", aggregate.Kind, err)
+	}
+	object := ringJSONObject{}.member("kind", aggregate.Kind).member("field", aggregate.Field).member("by", aggregate.By)
+	return object.memberWhen(filter != nil, "filter", filter), nil
 }
 
 // ringOptionsJSON is a keyed read's options trailer.
@@ -855,6 +890,7 @@ func ringAdminJSON(admin ringwire.RingAdminRequest) ringJSONObject {
 	object = object.memberWhen(admin.RF != nil, "rf", admin.RF)
 	object = object.memberWhen(admin.Storage != "", "storage", admin.Storage)
 	object = object.memberWhen(admin.Durability != "", "durability", admin.Durability)
+	object = object.memberWhen(admin.Encryption, "encryption", admin.Encryption)
 	if admin.Fields != nil {
 		object = object.member("fields", ringAdminFieldsJSON(admin.Fields))
 	}
@@ -884,8 +920,24 @@ func ringAdminJSON(admin ringwire.RingAdminRequest) ringJSONObject {
 	if admin.Databases != nil {
 		object = object.member("databases", admin.Databases)
 	}
+	set := map[string]any{}
+	for key, value := range admin.ClusterSet {
+		set[key] = value
+	}
 	if admin.StaleReads != nil {
-		object = object.member("set", ringJSONObject{}.member("stale_reads", *admin.StaleReads))
+		set["stale_reads"] = *admin.StaleReads
+	}
+	if len(set) > 0 {
+		setting := ringJSONObject{}
+		for _, key := range ringwire.ClusterSettingNames() {
+			if value, present := set[key]; present {
+				setting = setting.member(key, value)
+			}
+		}
+		object = object.member("set", setting)
+	}
+	if len(admin.ClusterReset) > 0 {
+		object = object.member("reset", admin.ClusterReset)
 	}
 	object = object.memberWhen(admin.Limit != nil, "limit", admin.Limit)
 	object = object.hexMember("cursor_hex", admin.Cursor)
@@ -894,6 +946,7 @@ func ringAdminJSON(admin ringwire.RingAdminRequest) ringJSONObject {
 	object = object.memberWhen(admin.Witness, "witness", true)
 	object = object.memberWhen(admin.AcceptLoss, "accept_loss", true)
 	object = object.memberWhen(admin.KeyID != "", "key_id", admin.KeyID)
+	object = object.memberWhen(admin.Cancel, "cancel", true)
 	if admin.User != nil {
 		object = object.member("user", ringUserJSON(*admin.User))
 	}

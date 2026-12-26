@@ -81,12 +81,13 @@ Every ring frame has an opcode byte and a payload. The package has an `Encode` a
 | `testdata/trust-vectors/` | key fingerprints and what a driver must accept or refuse |
 | `testdata/uri-vectors/` | connection strings and how each one parses |
 
-A driver that is not written in Go reads two generated files in `testdata/driver-vectors/` instead of importing this package:
+A driver that is not written in Go reads three generated files in `testdata/driver-vectors/` instead of importing this package:
 
 - `ring-constants.json`: the opcodes, codes and tables of this package.
 - `ring-inputs.json`: every ring request of `v1.json` as data, with the payload bytes it must encode to.
+- `vector-type.json`: spellings of the `vector` type word and vector values, each with what this package answers.
 
-Check that both match the package and `v1.json`:
+Check that all three match the package and `v1.json`:
 
 ```bash
 go run ./cmd/ringconst -check testdata/driver-vectors

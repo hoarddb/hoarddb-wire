@@ -28,6 +28,8 @@ import (
 // refused, while a member in it is written when the caller passes the zero.
 var presentZeroMembers = map[string][]string{
 	"adminAlterDatabaseDoc":  {"rf"},
+	"adminClusterSetDoc":     {"stale_reads", "heartbeat_ms", "step_down_ms", "failover_ms", "dead_ms", "probe_interval_ms", "probe_timeout_ms", "probe_failures"},
+	"adminMemberRowDoc":      {"down_ms"},
 	"adminCreateDatabaseDoc": {"rf"},
 	"adminHostDoc":           {"load_1", "load_5", "load_15", "process_used", "process_limit"},
 	"adminNodeReplyDoc":      {"waiting", "waiting_for", "waiting_left_ms"},

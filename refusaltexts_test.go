@@ -37,6 +37,12 @@ type refusalRow struct {
 	line int
 }
 
+// refusalRowsAwaitingTheServerTree are the conditions this module copies from a server branch
+// that is not in this tree yet, as "Code.Condition". A row leaves this list when the server's
+// table gains it: the test fails for a listed row the server serves, and from then on the row is
+// held to the server's text like every other. It is empty while both sides are in step.
+var refusalRowsAwaitingTheServerTree = map[string]bool{}
+
 // refusalRowKey names a row the way a reader looks it up: code and condition.
 func refusalRowKey(row refusalRow) string { return row.code + "." + row.cond }
 
@@ -95,7 +101,14 @@ func TestRefusalTextsMatchTheServersTable(t *testing.T) {
 		}
 	}
 	for _, row := range driver {
-		if _, ok := inServerRows[refusalRowKey(row)]; !ok {
+		key := refusalRowKey(row)
+		if refusalRowsAwaitingTheServerTree[key] {
+			if _, served := inServerRows[key]; served {
+				t.Errorf("%s serves %s now: take it out of refusalRowsAwaitingTheServerTree", serverPath, key)
+			}
+			continue
+		}
+		if _, ok := inServerRows[key]; !ok {
 			t.Errorf("%s:%d serves %s %s, which %s has no row for; the driver must not invent a condition",
 				driverPath, row.line, row.code, row.cond, serverPath)
 		}

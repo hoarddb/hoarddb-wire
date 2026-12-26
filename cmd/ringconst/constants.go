@@ -248,6 +248,9 @@ func currentRingConstants(sourceDir string) (ringConstants, error) {
 			{"AggregateReadSum", int64(ringwire.AggregateReadSum)},
 			{"AggregateReadSumBy", int64(ringwire.AggregateReadSumBy)},
 			{"AggregateReadCountBy", int64(ringwire.AggregateReadCountBy)},
+			{"AggregateReadBucketSum", int64(ringwire.AggregateReadBucketSum)},
+			{"AggregateReadBucketSumBy", int64(ringwire.AggregateReadBucketSumBy)},
+			{"AggregateReadBucketCountBy", int64(ringwire.AggregateReadBucketCountBy)},
 		},
 		Metrics: []ringConstant{
 			{"RingMetricCosine", int64(ringwire.RingMetricCosine)}, {"RingMetricDot", int64(ringwire.RingMetricDot)},
@@ -257,6 +260,7 @@ func currentRingConstants(sourceDir string) (ringConstants, error) {
 		Limits: []ringConstant{
 			{"AggregateMaxLimit", ringwire.AggregateMaxLimit},
 			{"Argon2HashLen", ringwire.Argon2HashLen},
+			{"BucketAggregateMaxLimit", ringwire.BucketAggregateMaxLimit},
 			{"CredentialIterations", ringwire.CredentialIterations},
 			{"CredentialMemoryKiB", ringwire.CredentialMemoryKiB},
 			{"CredentialParallelism", ringwire.CredentialParallelism},
@@ -265,6 +269,7 @@ func currentRingConstants(sourceDir string) (ringConstants, error) {
 			{"HeaderLen", ringwire.HeaderLen},
 			{"MaxAdminRefusedPeers", ringwire.MaxAdminRefusedPeers},
 			{"MaxAfter", ringwire.MaxAfter},
+			{"MaxAggregateFilterBytes", ringwire.MaxAggregateFilterBytes},
 			{"MaxBatchOps", ringwire.MaxBatchOps},
 			{"MaxEncodedID", ringwire.MaxEncodedID},
 			{"MaxDumpDatabases", ringwire.MaxDumpDatabases},
@@ -285,8 +290,11 @@ func currentRingConstants(sourceDir string) (ringConstants, error) {
 			{"MaxSaltLen", ringwire.MaxSaltLen},
 			{"ScramKeyLen", ringwire.ScramKeyLen},
 			{"MaxRingErrorPayload", ringwire.MaxRingErrorPayload},
+			{"MaxSortKeys", ringwire.MaxSortKeys},
+			{"MaxSortCursor", ringwire.MaxSortCursor},
 			{"MaxSubScanBody", ringwire.MaxSubScanBody},
 			{"MaxUserFields", ringwire.MaxUserFields},
+			{"MaxVectorDimensions", ringwire.MaxVectorDimensions},
 			{"MaxUserGrants", ringwire.MaxUserGrants},
 			{"MaxUserResult", ringwire.MaxUserResult},
 			{"MaxUsers", ringwire.MaxUsers},
@@ -308,7 +316,7 @@ func currentRingConstants(sourceDir string) (ringConstants, error) {
 				{"AdminDescribeBucket", ringwire.AdminDescribeBucket}, {"AdminShowBuckets", ringwire.AdminShowBuckets},
 				{"AdminShowDatabases", ringwire.AdminShowDatabases}, {"AdminDescribeDatabase", ringwire.AdminDescribeDatabase},
 				{"AdminDescribeNode", ringwire.AdminDescribeNode}, {"AdminAlterDatabase", ringwire.AdminAlterDatabase},
-				{"AdminSyncDatabase", ringwire.AdminSyncDatabase},
+				{"AdminSyncDatabase", ringwire.AdminSyncDatabase}, {"AdminDropDatabase", ringwire.AdminDropDatabase},
 				{"AdminDumpOpen", ringwire.AdminDumpOpen}, {"AdminDumpKeepalive", ringwire.AdminDumpKeepalive},
 				{"AdminDumpClose", ringwire.AdminDumpClose},
 				{"AdminJoin", ringwire.AdminJoin},
@@ -318,6 +326,8 @@ func currentRingConstants(sourceDir string) (ringConstants, error) {
 				{"AdminSeedingForget", ringwire.AdminSeedingForget},
 				{"AdminUpgradeStatus", ringwire.AdminUpgradeStatus}, {"AdminFinalize", ringwire.AdminFinalize},
 				{"AdminAlterCluster", ringwire.AdminAlterCluster},
+				{"AdminShowClusterSettings", ringwire.AdminShowClusterSettings},
+				{"AdminShowMembers", ringwire.AdminShowMembers},
 				{"AdminCreateUser", ringwire.AdminCreateUser}, {"AdminAlterUser", ringwire.AdminAlterUser},
 				{"AdminDropUser", ringwire.AdminDropUser}, {"AdminGrantRole", ringwire.AdminGrantRole},
 				{"AdminRevokeRole", ringwire.AdminRevokeRole}, {"AdminShowUsers", ringwire.AdminShowUsers},
@@ -689,8 +699,8 @@ func wireScalarOf(text string) (string, string) {
 		return "binary", ""
 	case "bson.Raw":
 		return "document", ""
-	case "bson.RawValue":
-		// A type-tagged value: _id_ and a reply's id carry whichever type the caller wrote.
+	case "bson.RawValue", "any":
+		// A type-tagged value: _id_, a reply's id and a setting row carry whichever type the caller wrote.
 		return "any", ""
 	}
 	return "document", text

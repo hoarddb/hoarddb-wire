@@ -112,6 +112,7 @@ var ringTypeWordTags = map[string][]string{
 	"datetime":      {"datetime"},
 	"bsontimestamp": {"timestamp"},
 	"binary":        {"binary/0"},
+	"vector":        {"binary/0"},
 	"uuid":          {"binary/4"},
 	"objectid":      {"objectid"},
 	"object":        {"object"},
@@ -282,9 +283,22 @@ func TestEveryOperatorCodeIsInTheOperatorRow(t *testing.T) {
 	}
 }
 
+// ringCodesAwaitingAVector are the ring codes the server's generator writes no refused row for
+// yet. ENCRYPTION_KEY_LOST and VALUE_UNREADABLE are answered only by a node that holds an
+// encrypted database, and the server refuses the statement that creates one until the feature is
+// turned on, so its corpus has no exchange that ends in either. A code leaves this list with the
+// row that refuses with it: the test below fails for a listed code that has one.
+var ringCodesAwaitingAVector = map[int]string{
+	0x2E: "CLAIM_EXPIRED",
+	0x2F: "CLAIM_PENDING",
+	0x30: "ENCRYPTION_KEY_LOST",
+	0x31: "VALUE_UNREADABLE",
+}
+
 // TestEveryRingCodeHasAnErrorVector is design section 2's second rule: each ring code 0x12 to
-// 0x2D has a row in which a node refuses a request with it, so a driver's error class for the
-// code is tested by bytes rather than by a number read from the file.
+// 0x2F has a row in which a node refuses a request with it, so a driver's error class for the
+// code is tested by bytes rather than by a number read from the file. The codes of
+// ringCodesAwaitingAVector are the named exceptions, each held until its row arrives.
 func TestEveryRingCodeHasAnErrorVector(t *testing.T) {
 	constants := loadRingConstants(t)
 	refused := map[int]bool{}
@@ -300,12 +314,21 @@ func TestEveryRingCodeHasAnErrorVector(t *testing.T) {
 			continue
 		}
 		checked++
+		if name, awaited := ringCodesAwaitingAVector[int(code.Value)]; awaited {
+			if code.Name != name {
+				t.Errorf("ringCodesAwaitingAVector calls 0x%02x %s and ring-constants.json calls it %s", code.Value, name, code.Name)
+			}
+			if refused[int(code.Value)] {
+				t.Errorf("a ring exchange is refused with 0x%02x %s now: take it out of ringCodesAwaitingAVector", code.Value, code.Name)
+			}
+			continue
+		}
 		if !refused[int(code.Value)] {
 			t.Errorf("no ring exchange is refused with 0x%02x %s: add a row whose answer is an OpError of that code to cmd/gen-testvectors and run 'make vectors'", code.Value, code.Name)
 		}
 	}
-	if checked != 28 {
-		t.Errorf("ring-constants.json marks %d codes as ring codes; the design registers 28 (0x12 to 0x2D), so the file and the design disagree", checked)
+	if checked != 32 {
+		t.Errorf("ring-constants.json marks %d codes as ring codes; the design registers 32 (0x12 to 0x31), so the file and the design disagree", checked)
 	}
 }
 

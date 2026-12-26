@@ -12,9 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Command ringconst writes the two data files a driver in Python or Node.js reads instead of
-// importing the Go wire module: ring-constants.json (the numbers and document tables of this module)
-// and ring-inputs.json (every ring request of v1.json as data). It reads the shared corpus
+// Command ringconst writes the three data files a driver in Python or Node.js reads instead of
+// importing the Go wire module: ring-constants.json (the numbers and document tables of this module),
+// ring-inputs.json (every ring request of v1.json as data) and vector-type.json (the vector field
+// type's words and values with this module's verdict on each). It reads the shared corpus
 // v1.json, which only next's generator writes, and this module's own source; it never writes v1.json.
 //
 //	go run ./cmd/ringconst -out testdata/driver-vectors
@@ -67,7 +68,10 @@ func run(args []string, stdout, stderr io.Writer) error {
 		if err := checkRingInputs(corpus, filepath.Join(dir, ringInputsFileName)); err != nil {
 			return err
 		}
-		_, err := fmt.Fprintf(stdout, "%s and %s match %s and %s\n", ringConstantsFileName, ringInputsFileName, *wireDir, corpus)
+		if err := checkVectorType(filepath.Join(dir, vectorTypeFileName)); err != nil {
+			return err
+		}
+		_, err := fmt.Fprintf(stdout, "%s, %s and %s match %s and %s\n", ringConstantsFileName, ringInputsFileName, vectorTypeFileName, *wireDir, corpus)
 		return err
 	}
 	constants, err := writeRingConstants(*wireDir, dir)
@@ -78,6 +82,10 @@ func run(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	_, err = fmt.Fprintf(stdout, "wrote %s and %s\n", constants, inputs)
+	vectorType, err := writeVectorType(dir)
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(stdout, "wrote %s, %s and %s\n", constants, inputs, vectorType)
 	return err
 }

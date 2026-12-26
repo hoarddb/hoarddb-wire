@@ -1,5 +1,5 @@
 == NOT_FOUND (bucket) 0x01 exit=2
-bucket "users" not found in database "app": the declaration fetch returned no document under that name in app._buckets. Run 'show buckets in app' to list what exists, or 'create bucket users { V_Field string }' to create it
+no bucket named "users" in database "app". Run 'show buckets in app' to list what exists, or 'create bucket users { V_Field string }' to create it
 
 == NOT_FOUND (document) 0x01 exit=2
 document "u-1" is not in app.users. Run 'db.users.list({limit: 10})' to see what exists, or 'db.users.insert({_id_: "u-1", V_field: V_value})' to create it
@@ -12,6 +12,12 @@ create bucket app.users: the declaration write was confirmed by 1 of 3 copies, a
 
 == RESULT_TOO_LARGE 0x0E exit=2
 list app.users: the first document alone is 5 bytes and a document is never split, so the page cannot be built. Read it by key: 'db.users["u-1"].get()'
+
+== DUPLICATE_KEY 0x0F exit=2
+create bucket app.users "u-1": V_field = V_value is already held by document "V_holder", and V_field is unique. Nothing was written. Change the value, run 'db.users.update({_id_: "V_holder", $set: {…}})' to change that document instead, or 'db.users.delete({_id_: "V_holder"})' to remove it
+
+== DUPLICATE_KEY (unique build) 0x0F exit=2
+the index on V_field of app.users cannot be unique: documents "u-1" and "V_holder" both hold V_field = V_value. Nothing was indexed and the index was removed. Change or delete one of them ('db.users.update({_id_: "V_holder", $set: {…}})' or 'db.users.delete({_id_: "V_holder"})'), then ask again with add_index of an alter_bucket that names V_field unique
 
 == FIELD_TYPE 0x10 exit=2
 field "V_field" is not declared in app.users, and a bucket stores only declared fields (declared: V_declared). Run 'alter bucket users { add V_field V_type }' to declare it, or correct the field name
@@ -26,25 +32,28 @@ node n2 is not the owner of "u-1" in app.users at epoch 3: n1 owns slot 17. Noth
 slot 17 of app is owned by n1 at epoch 3 and this request carried epoch 2, so the two sides disagree and nothing was applied (a table older than the node, and a node that learned a higher epoch from a frame, both land here). Refresh with 'show placement for u-1 in app.users' and retry
 
 == OWNER_DOWN 0x15 exit=8
-create bucket app.users: n1 owns 5 of the 8192 slots this call must read and did not answer, so a partial result would look complete. Nothing was returned. Run 'nodes' to see n1; retry in a few seconds, or start its replacement with 'replace-node n1 --with n1@192.0.2.1:7000'
+create bucket app.users: n1 owns 5 of the 8192 slots this call must read and did not answer, so a partial result would look complete. Nothing was returned. Run 'nodes' to see n1; retry in a few seconds, or start its replacement with 'replace-node n1 --with n1@192.0.2.1:7000 --key-id <key id>'
 
 == NO_QUORUM 0x16 exit=8
 this node cannot see a majority of the cluster's 3 voters (its last confirmed majority round was V_age), so it refuses reads and writes: what it holds may be missing acknowledged writes. Run 'nodes' to see which voters are down, and retry when a majority answers
 
 == RF_UNSUPPORTED 0x17 exit=2
-replication factor 3 needs at least 3 voters, at least 3 of them holding data; this cluster has 3 voters and 2 data members. Run 'nodes' to see the members, add a data node with 'join n2@192.0.2.1:7000', or set 'alter database app { replication_factor: 5 }'
+replication factor 3 needs at least 3 voters, at least 3 of them holding data; this cluster has 3 voters and 2 data members. Run 'nodes' to see the members, add a data node with 'join n2@192.0.2.1:7000 --key-id <key id>', or set 'alter database app { replication_factor: 5 }'
 
 == RF_UNSUPPORTED (create, voters) 0x17 exit=2
-replication factor 3 needs at least 3 voters, and this cluster has 3. Nothing was created. Run 'nodes' to see the members, add a voter with 'join n2@192.0.2.1:7000', then re-run 'create database app'
+replication factor 3 needs at least 3 voters, and this cluster has 3. Nothing was created. Run 'nodes' to see the members, add a voter with 'join n2@192.0.2.1:7000 --key-id <key id>', then re-run 'create database app'
 
 == RF_UNSUPPORTED (create, data members) 0x17 exit=2
-replication factor 3 needs at least 3 data members, and this cluster has 2. Nothing was created. Run 'nodes' to see the members, add a data node with 'join n2@192.0.2.1:7000', then re-run 'create database app'
+replication factor 3 needs at least 3 data members, and this cluster has 2. Nothing was created. Run 'nodes' to see the members, add a data node with 'join n2@192.0.2.1:7000 --key-id <key id>', then re-run 'create database app'
 
 == RF_UNSUPPORTED (alter, voters) 0x17 exit=2
 replication factor 3 needs at least 3 voters, and this cluster has 3. Nothing was changed. Run 'nodes' to see the members. A witness is the way to add a voter now: it holds no data and is not held back by a database at replication factor 1. Start a node with cluster.witness: true (HOARDDB_CLUSTER_WITNESS=true), run 'join n2@192.0.2.1:7000 --key-id <key id>' with the key id it printed at start-up, then run 'alter database app { replication_factor: 5 }' again
 
 == LEASE_LAPSED 0x18 exit=8
 node n2 stopped serving reads and writes V_lapsed_ms ms ago because it could not renew its lease (step_down_ms V_step_down_ms). Nothing was written. Run 'nodes': the cluster elects an owner for the slot, then retry; 'show placement for u-1 in app.users' names it
+
+== LEASE_LAPSED (never held) 0x18 exit=8
+node n2 has not yet been granted a lease since it started. Nothing was written. Retry in a moment; if this persists, run 'nodes' to see whether the cluster has a leader and this node is active
 
 == EPOCH_FENCED 0x19 exit=—
 refused V_kind from n2 at epoch 3: this node is at epoch 2
@@ -53,19 +62,19 @@ refused V_kind from n2 at epoch 3: this node is at epoch 2
 refused position 3:5 for slot 17 of app from n2: this copy is at 3:4, and 3:V_next…3:V_last are missing. Catching up; no client action
 
 == LOG_BELOW_HORIZON 0x1B exit=8
-cannot catch n2 up for slot 17 of app: it needs V_need_pos and the log's oldest record for the slot is V_oldest_pos (V_seconds s kept, V_bytes cap). The copy stays behind until the slot is re-seeded, which this build does not start by itself; the slot is served by its other copies
+cannot catch n2 up for slot 17 of app from the log of V_source: it needs the records from V_need_pos and the log's oldest record for the slot is V_oldest_pos. This log cannot bring n2 level: the slot has to be copied whole to n2 from a member that holds it. Until that is done, a slot n2 holds a copy of is served by its owner, and a slot n2 owns is not served. Run 'status seeding' on n2 to see the copy
 
 == STATE_MOVED 0x1C exit=8
 refused: the cluster state moved to state_seq 5 while this command was built on 4. Nothing was changed. Re-run it ('nodes' prints the current state_seq)
 
 == CONFLICT 0x1D exit=8
-node "n2" is still active at epoch 3, so a replacement cannot take its identity: two nodes writing as n2 would both own its slots. Stop it and wait for it to be declared down ('nodes' shows the state), then 'replace-node n2 --with n2@192.0.2.1:7000'
+node "n2" is still active at epoch 3, so a replacement cannot take its identity: two nodes writing as n2 would both own its slots. Stop it and wait for it to be declared down ('nodes' shows the state), then 'replace-node n2 --with n2@192.0.2.1:7000 --key-id <key id>'
 
 == CONFLICT (stale seed report) 0x1D exit=8
 seed report of n2 was built for incarnation V_got and n2 is at incarnation V_committed now, so it describes a life this cluster no longer counts and changed no bits. Nothing was changed. The node reports again from the pairs it holds now, so no action is needed; run 'nodes' to see its incarnation, and 'status seeding' on the node to follow the report
 
 == CLUSTER_MISMATCH 0x1E exit=2
-node "n2" belongs to cluster V_node_cluster… but this node belongs to cluster V_this_cluster…. Start it with 'join n2@V_seed_addr'; its own state is discarded and its documents are re-seeded
+node "n2" belongs to cluster V_node_cluster… but this node belongs to cluster V_this_cluster…. Start it with 'join n2@V_seed_addr --key-id <key id>'; its own state is discarded and its documents are re-seeded
 
 == NOT_A_DATA_NODE 0x1F exit=2
 node "n2" is a witness: it holds the cluster state and a vote, and no documents. Send this to a data node ('nodes' marks each node data or witness)
@@ -86,7 +95,7 @@ bucket "users" in database "app" is being dropped: its slots are being swept, an
 cannot read the declaration of bucket "users" in database "app": the node that stores it did not answer in time (it may be busy, or down), and this node holds no cached declaration for that name. Nothing was written. Run 'nodes': if every member is active, run 'status' on each node: Serving: ok means the read was only slow, so send the write again; a member that is not active is the one to bring back
 
 == BUCKET_EXISTS 0x23 exit=2
-bucket "users" already exists in database "app" with id V_id16, state active. Run 'show buckets in app' to see it, or 'describe bucket users in app' to see its fields and the version it was created with; if the field table differs, this retry is old — re-read the declaration before trying again
+bucket "users" already exists in database "app". Run 'show buckets in app' to see it, or 'describe bucket users in app' to see its fields and the version it was created with
 
 == RESERVED_NAME 0x24 exit=2
 "V_name" cannot be a bucket name: names beginning with "_" are reserved for system buckets, and every database has the system bucket _buckets, which holds the declaration of each bucket. Run 'show buckets in app' to list the buckets you can create, or choose a name without a leading underscore
@@ -120,6 +129,24 @@ node n2 is stopping and orders no new writes while its copies catch up with what
 
 == SNAPSHOT_ENDED 0x2D exit=2
 dump snapshot u-1 is no longer held by node n2: V_reason. Nothing was read. Run the dump againV_fix.
+
+== CLAIM_EXPIRED 0x2E exit=8
+create bucket app.users "u-1": the claim of V_field = V_value is V_age s old (or was stamped in this node's future), and a document write must land within 30 s of its claim, or another document may have taken the value. Nothing was written. Send the write again with a new request id
+
+== CLAIM_PENDING 0x2F exit=8
+create bucket app.users "u-1": V_field = V_value was claimed V_age ms ago for document "V_holder" by a write that has not completed, or whose release of this value has not arrived, and a claim younger than 90 s is never taken over. Nothing was written. Retry in a moment; 'db.users["V_holder"].get()' shows whether it holds the value
+
+== CLAIM_PENDING (expired holder) 0x2F exit=8
+create bucket app.users "u-1": V_field = V_value belongs to document "V_holder", which is past its 'expire at' time but not removed yet, and an expired document keeps its values until it is removed: a change of the bucket's expiry would bring it back. Nothing was written. Retry in a moment; 'db.users["V_holder"].get()' says that the document expired for as long as it is still stored
+
+== ENCRYPTION_KEY_LOST 0x30 exit=2
+Database "app" cannot be read: every data node of this cluster answered that it does not hold the encryption key (key id V_key_id), so no node can decrypt it, and this release cannot recover a key from a backup of a data directory. If you have a dump, run hoarddb restore V_dump_file --db app --as V_new_name to load it into a new database: the name "app" and its disk space stay taken. 'describe database app' lists what each node answered.
+
+== VALUE_UNREADABLE 0x31 exit=2
+Database "app", bucket "users": a stored value of document "V_doc" failed authentication on node n2 and was not returned. Read it through another node, or re-seed n2 as "Add a node to a cluster" in the user docs describes.
+
+== VALUE_UNREADABLE (newer build) 0x31 exit=2
+Database "app", bucket "users": a value on node n2 was written by a newer hoardDB build than n2 runs. Nothing is corrupt. Upgrade n2 to the build the rest of the cluster runs.
 
 == INVALID_ARGUMENT (document too large) 0x04 exit=2
 document "u-1" in bucket "users" in database "app" is V_size, and the largest document a cluster member can forward or replicate is V_limit. Nothing was written. Keep the file on your own storage and store a pointer document that says where it is (see Large file stores in the user guide)

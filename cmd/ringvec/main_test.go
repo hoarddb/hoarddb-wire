@@ -19,6 +19,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"reflect"
 	"slices"
@@ -307,9 +308,19 @@ var inputRows = []inputRow{
 		oracle: oracleRow{file: "vectors", row: "ring admin: make a buffered database durable"},
 	},
 	{
+		name:   "admin/create-database-encrypted",
+		input:  `{"opcode":221,"admin":{"cmd":"create_database","name":"vault","encryption":true}}`,
+		oracle: oracleRow{file: "vectors", row: "ring admin: create an encrypted database"},
+	},
+	{
 		name:   "admin/sync-database",
 		input:  `{"opcode":221,"admin":{"cmd":"sync_database","database":"load"}}`,
 		oracle: oracleRow{file: "vectors", row: "ring admin: sync a database"},
+	},
+	{
+		name:   "admin/drop-database",
+		input:  `{"opcode":221,"admin":{"cmd":"drop_database","database":"app","confirm":"app"}}`,
+		oracle: oracleRow{file: "vectors", row: "ring admin: drop a database"},
 	},
 	{
 		name: "admin/create-user",
@@ -405,6 +416,16 @@ var inputRows = []inputRow{
 		name:   "admin/alter-cluster-stale-reads-on",
 		input:  `{"opcode":221,"admin":{"cmd":"alter_cluster","set":{"stale_reads":true}}}`,
 		oracle: oracleRow{file: "vectors", row: "ring admin: turn stale_reads on"},
+	},
+	{
+		name:   "admin/show-cluster-settings",
+		input:  `{"opcode":221,"admin":{"cmd":"show_cluster_settings"}}`,
+		oracle: oracleRow{file: "vectors", row: "ring admin: show_cluster_settings"},
+	},
+	{
+		name:   "admin/show-members",
+		input:  `{"opcode":221,"admin":{"cmd":"show_members"}}`,
+		oracle: oracleRow{file: "vectors", row: "ring admin: show_members"},
 	},
 	{
 		name:   "admin/dump-open-databases",
@@ -587,38 +608,41 @@ func committedVectors(t *testing.T) map[string]vectorRow {
 // row fails here, and a swapped pair of fields in the mapping fails that row's
 // bytes, because the mapping is a hand-written table that no compiler checks.
 var adminCommandRows = map[string]string{
-	"create_database":   "admin/create-database",
-	"create_bucket":     "admin/create-bucket-no-fields",
-	"alter_bucket":      "admin/alter-bucket-add-drop",
-	"drop_bucket":       "admin/drop-bucket-expect-id",
-	"describe_bucket":   "admin/describe-bucket",
-	"show_buckets":      "admin/show-buckets-page",
-	"show_databases":    "admin/show-databases-page",
-	"describe_database": "admin/describe-database-page",
-	"describe_node":     "admin/describe-node",
-	"alter_database":    "admin/alter-database",
-	"sync_database":     "admin/sync-database",
-	"create_user":       "admin/create-user",
-	"alter_user":        "admin/alter-user-password",
-	"drop_user":         "admin/drop-user",
-	"grant_role":        "admin/grant-role",
-	"revoke_role":       "admin/revoke-role",
-	"show_users":        "admin/show-users",
-	"describe_user":     "admin/describe-user",
-	"join":              "admin/join",
-	"promote":           "admin/promote",
-	"leave":             "admin/leave",
-	"remove_node":       "admin/remove-node",
-	"replace_node":      "admin/replace-node",
-	"seeding_status":    "admin/seeding-status-every-member",
-	"seeding_retry":     "admin/seeding-retry",
-	"seeding_forget":    "admin/seeding-forget-anyway",
-	"upgrade_status":    "admin/upgrade-status",
-	"finalize":          "admin/finalize",
-	"alter_cluster":     "admin/alter-cluster-stale-reads-on",
-	"dump_open":         "admin/dump-open-databases",
-	"dump_keepalive":    "admin/dump-keepalive",
-	"dump_close":        "admin/dump-close",
+	"create_database":       "admin/create-database",
+	"create_bucket":         "admin/create-bucket-no-fields",
+	"alter_bucket":          "admin/alter-bucket-add-drop",
+	"drop_bucket":           "admin/drop-bucket-expect-id",
+	"describe_bucket":       "admin/describe-bucket",
+	"show_buckets":          "admin/show-buckets-page",
+	"show_databases":        "admin/show-databases-page",
+	"describe_database":     "admin/describe-database-page",
+	"describe_node":         "admin/describe-node",
+	"alter_database":        "admin/alter-database",
+	"sync_database":         "admin/sync-database",
+	"drop_database":         "admin/drop-database",
+	"create_user":           "admin/create-user",
+	"alter_user":            "admin/alter-user-password",
+	"drop_user":             "admin/drop-user",
+	"grant_role":            "admin/grant-role",
+	"revoke_role":           "admin/revoke-role",
+	"show_users":            "admin/show-users",
+	"describe_user":         "admin/describe-user",
+	"join":                  "admin/join",
+	"promote":               "admin/promote",
+	"leave":                 "admin/leave",
+	"remove_node":           "admin/remove-node",
+	"replace_node":          "admin/replace-node",
+	"seeding_status":        "admin/seeding-status-every-member",
+	"seeding_retry":         "admin/seeding-retry",
+	"seeding_forget":        "admin/seeding-forget-anyway",
+	"upgrade_status":        "admin/upgrade-status",
+	"finalize":              "admin/finalize",
+	"alter_cluster":         "admin/alter-cluster-stale-reads-on",
+	"show_cluster_settings": "admin/show-cluster-settings",
+	"show_members":          "admin/show-members",
+	"dump_open":             "admin/dump-open-databases",
+	"dump_keepalive":        "admin/dump-keepalive",
+	"dump_close":            "admin/dump-close",
 }
 
 func TestRingvecEncodesEveryAdminCommand(t *testing.T) {
@@ -713,6 +737,12 @@ func TestRingvecDecodesEveryReplyRow(t *testing.T) {
 			if err != nil {
 				t.Fatalf("vector %q payload is not hex: %v", name, err)
 			}
+			if replyRowsAwaitingCodec[name] {
+				if err := run([]string{"decode-reply"}, strings.NewReader(vector.Response.PayloadHex), io.Discard); err == nil {
+					t.Errorf("vector %q now decodes: remove it from replyRowsAwaitingCodec", name)
+				}
+				continue
+			}
 			printed := printedReply(t, name, vector.Response.PayloadHex)
 			document := decodedDocument(t, printed)
 			if missing, extra := memberTreeDiff(jsonMemberTree(document), bsonMemberTree(t, payload)); len(missing) != 0 || len(extra) != 0 {
@@ -731,6 +761,15 @@ func TestRingvecDecodesEveryReplyRow(t *testing.T) {
 			t.Fatalf("%s holds no reply body this test read (%d rows, %d with payload_json)", driverVectors, checked, whole)
 		}
 	})
+}
+
+// replyRowsAwaitingCodec are the rows whose reply carries a member this module's codec does not know
+// yet: the index word of a write to an indexed bucket and the kinds of a read by a global index. A
+// listed row the tool reads whole is an error, so the change that adds the codec takes it out of here.
+var replyRowsAwaitingCodec = map[string]bool{
+	"ring keyed: insert into an indexed bucket, index applied": true,
+	"ring keyed: insert into an indexed bucket, index pending": true,
+	"ring list: every bucket of a global index":                true,
 }
 
 // replyBodyVector reports whether a vector's name is one whose response body

@@ -437,6 +437,14 @@ var bdRows = []bdRow{
 		read := RingRead{Class: RingClassNearest, EncID: bdID, FieldID: 1, Nearest: &RingNearest{Metric: 1, K: 1, Field: "v", Vector: make([]byte, n)}}
 		return bdRead(read, bdU16(1), []byte{0x01, 0x01, 0x01, 'v'}, bdU16(n), make([]byte, n))
 	}},
+	{name: "create_bucket: vector dimensions", lowest: 1, highest: MaxVectorDimensions, below: true, try: func(n int) error {
+		_, err := EncodeRingAdmin(RingAdminRequest{Cmd: AdminCreateBucket, Database: "app", Name: "Article",
+			Fields: []RingAdminField{{Name: "Embedding", Type: fmt.Sprintf("vector(%d)", n)}}})
+		return err
+	}},
+	{name: "vector value: bytes", lowest: 4, highest: 4 * MaxVectorDimensions, step: 4, below: true, try: func(n int) error {
+		return CheckVectorValue("Embedding", "vector", 0, make([]byte, n))
+	}},
 	{name: "nearest: name bytes", lowest: 1, highest: 255, below: true, try: func(n int) error {
 		name := strings.Repeat("v", n)
 		read := RingRead{Class: RingClassNearest, EncID: bdID, FieldID: 1, Nearest: &RingNearest{Metric: 1, K: 1, Field: name, Vector: make([]byte, 4)}}
@@ -654,6 +662,16 @@ var bdRows = []bdRow{
 	}},
 	{name: "list: field names", lowest: 1, highest: 64, try: func(n int) error {
 		return bdList(RingListRequest{Database: "d", Bucket: "b", Fields: bdNames(n)})
+	}},
+	{name: "list: sort keys", lowest: 1, highest: 4, try: func(n int) error {
+		sorts := make([]RingListSort, n)
+		for i := range sorts {
+			sorts[i] = RingListSort{Field: fmt.Sprintf("f%d", i), Direction: 1}
+		}
+		return bdList(RingListRequest{Database: "d", Bucket: "b", Sort: sorts})
+	}},
+	{name: "list: sort cursor bytes", lowest: 0, highest: 5164, try: func(n int) error {
+		return bdList(RingListRequest{Database: "d", Bucket: "b", Sort: []RingListSort{{Field: "x", Direction: 1}}, Cursor: bdFill(n, 'c')})
 	}},
 	{name: "count: database name bytes", lowest: 1, highest: 1021, below: true, try: func(n int) error {
 		req := RingCountRequest{Database: strings.Repeat("d", n), Bucket: "b"}

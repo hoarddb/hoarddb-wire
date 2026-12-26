@@ -74,7 +74,8 @@ type RingReply struct {
 	// Scores are the scores of Elements of a nearest, best first, one per element; absent on every other reply.
 	Scores []float64
 	// Scanned and Skipped are a nearest's counts of elements scored and elements without the vector field;
-	// both are present on a nearest reply (a present zero is written) and absent on every other.
+	// both are present on a nearest reply (a present zero is written). A bucket-wide aggregate read
+	// sends Scanned alone, the elements it read to answer; every other reply has neither.
 	Scanned, Skipped *int32
 	// Entries is a list page: its records, concatenated, each
 	// [slot:2 BE][uvarint idlen][encID][uvarint bodylen][body]. Read it with
@@ -271,7 +272,11 @@ func checkRingReply(reply RingReply) error {
 			return Refusal("entries are not a list page: %v", err)
 		}
 	}
-	if len(reply.Cursor) > MaxAfter {
+	if reply.Scanned != nil && reply.Skipped == nil {
+		if len(reply.Cursor) > MaxSortCursor {
+			return Refusal("cursor is %d bytes and a sorted list resume point is at most %d", len(reply.Cursor), MaxSortCursor)
+		}
+	} else if len(reply.Cursor) > MaxAfter {
 		return Refusal("cursor is %d bytes and a store list resume point is at most %d", len(reply.Cursor), MaxAfter)
 	}
 	if reply.Epoch != nil && *reply.Epoch < 0 {
@@ -558,6 +563,22 @@ func checkReplyKeys(reply RingReply) error {
 func checkNearestCounts(reply RingReply) error {
 	if len(reply.Scores) > 0 && len(reply.Scores) != len(reply.Elements) {
 		return Refusal("scores has %d entries and elements has %d; scores is parallel to elements, one score per element", len(reply.Scores), len(reply.Elements))
+	}
+	if len(reply.Aggregate) > 0 {
+		// A bucket-wide aggregate counts the elements it scanned and has nothing to skip.
+		if reply.Skipped != nil {
+			return Refusal("skipped is set on an aggregate reply; an aggregate reply sends scanned only and never skipped")
+		}
+		if reply.Scanned != nil && *reply.Scanned < 0 {
+			return Refusal("scanned is %d and an aggregate reply's count of elements is 0 or more", *reply.Scanned)
+		}
+		return nil
+	}
+	if reply.Scanned != nil && reply.Skipped == nil && len(reply.Scores) == 0 {
+		if *reply.Scanned < 0 {
+			return Refusal("scanned is %d and a count of documents is 0 or more", *reply.Scanned)
+		}
+		return nil
 	}
 	if (reply.Scanned == nil) != (reply.Skipped == nil) {
 		return Refusal("scanned and skipped go together: a nearest reply sends both or neither")

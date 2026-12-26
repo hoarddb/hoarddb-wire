@@ -93,12 +93,16 @@ type nearestForm struct {
 	K         uint8  `json:"k"`
 	Field     string `json:"field"`
 	VectorHex string `json:"vector_hex"`
+	// Filter narrows a bucket-wide nearest (no id_hex); a store nearest takes none.
+	Filter json.RawMessage `json:"filter"`
 }
 
 type aggregateForm struct {
 	Kind  uint8  `json:"kind"`
 	Field string `json:"field"`
 	By    string `json:"by"`
+	// Filter narrows a bucket kind (4 to 6); a document kind takes none.
+	Filter json.RawMessage `json:"filter"`
 }
 
 type optionsForm struct {
@@ -147,15 +151,16 @@ type guardForm struct {
 
 // listForm is the data of one ringwire.RingListRequest.
 type listForm struct {
-	Database  string          `json:"database"`
-	Bucket    string          `json:"bucket"`
-	Filter    json.RawMessage `json:"filter"`
-	Fields    []string        `json:"fields"`
-	Limit     *int32          `json:"limit"`
-	CursorHex string          `json:"cursor_hex"`
-	Epoch     int64           `json:"epoch"`
-	Local     bool            `json:"local"`
-	Expand    []expandForm    `json:"expand"`
+	Database  string             `json:"database"`
+	Bucket    string             `json:"bucket"`
+	Filter    json.RawMessage    `json:"filter"`
+	Fields    []string           `json:"fields"`
+	Sort      []map[string]int32 `json:"sort"`
+	Limit     *int32             `json:"limit"`
+	CursorHex string             `json:"cursor_hex"`
+	Epoch     int64              `json:"epoch"`
+	Local     bool               `json:"local"`
+	Expand    []expandForm       `json:"expand"`
 	// SnapshotHex is the dump session id, 32 hex digits.
 	SnapshotHex string `json:"snapshot_hex"`
 }
@@ -176,6 +181,7 @@ type adminForm struct {
 	RF             *int32              `json:"rf"`
 	Storage        string              `json:"storage"`
 	Durability     string              `json:"durability"`
+	Encryption     bool                `json:"encryption"`
 	Fields         []adminFieldForm    `json:"fields"`
 	Aggregates     []aggregateDeclForm `json:"aggregates"`
 	Add            []adminFieldForm    `json:"add"`
@@ -191,6 +197,8 @@ type adminForm struct {
 	SnapshotHex    string              `json:"snapshot_hex"`
 	Databases      []string            `json:"databases"`
 	Set            *clusterSetForm     `json:"set"`
+	Reset          []string            `json:"reset"`
+	Cancel         bool                `json:"cancel"`
 	Limit          *int32              `json:"limit"`
 	CursorHex      string              `json:"cursor_hex"`
 	NodeID         string              `json:"node_id"`
@@ -201,9 +209,16 @@ type adminForm struct {
 	User           *userForm           `json:"user"`
 }
 
-// clusterSetForm is the set document of alter_cluster: stale_reads, the one setting it changes.
+// clusterSetForm is the set document of alter_cluster: the eight settings, each optional.
 type clusterSetForm struct {
-	StaleReads *bool `json:"stale_reads"`
+	StaleReads      *bool  `json:"stale_reads"`
+	HeartbeatMS     *int64 `json:"heartbeat_ms"`
+	StepDownMS      *int64 `json:"step_down_ms"`
+	FailoverMS      *int64 `json:"failover_ms"`
+	DeadMS          *int64 `json:"dead_ms"`
+	ProbeIntervalMS *int64 `json:"probe_interval_ms"`
+	ProbeTimeoutMS  *int64 `json:"probe_timeout_ms"`
+	ProbeFailures   *int32 `json:"probe_failures"`
 }
 
 // userForm is the data of one ringwire.RingUserRequest. Expect_seq, enabled, roles and credential are
@@ -489,10 +504,18 @@ func (f readForm) ringRead() (ringwire.RingRead, error) {
 		if err != nil {
 			return ringwire.RingRead{}, err
 		}
-		read.Nearest = &ringwire.RingNearest{Metric: f.Nearest.Metric, K: f.Nearest.K, Field: f.Nearest.Field, Vector: vector}
+		filter, err := documentOf("read.nearest.filter", f.Nearest.Filter)
+		if err != nil {
+			return ringwire.RingRead{}, err
+		}
+		read.Nearest = &ringwire.RingNearest{Metric: f.Nearest.Metric, K: f.Nearest.K, Field: f.Nearest.Field, Vector: vector, Filter: filter}
 	}
 	if f.Aggregate != nil {
-		read.Aggregate = &ringwire.RingAggregateRead{Kind: f.Aggregate.Kind, Field: f.Aggregate.Field, By: f.Aggregate.By}
+		filter, err := documentOf("read.aggregate.filter", f.Aggregate.Filter)
+		if err != nil {
+			return ringwire.RingRead{}, err
+		}
+		read.Aggregate = &ringwire.RingAggregateRead{Kind: f.Aggregate.Kind, Field: f.Aggregate.Field, By: f.Aggregate.By, Filter: filter}
 	}
 	if f.Options != nil {
 		options, err := f.Options.ringOptions()
@@ -564,8 +587,20 @@ func (f listForm) ringList() (ringwire.RingListRequest, error) {
 	if err != nil {
 		return ringwire.RingListRequest{}, err
 	}
+	sort := make([]ringwire.RingListSort, 0, len(f.Sort))
+	for index, entry := range f.Sort {
+		if len(entry) != 1 {
+			return ringwire.RingListRequest{}, fmt.Errorf("list.sort[%d] holds %d members and each sort entry is one field", index, len(entry))
+		}
+		for field, direction := range entry {
+			sort = append(sort, ringwire.RingListSort{Field: field, Direction: direction})
+		}
+	}
+	if f.Sort == nil {
+		sort = nil
+	}
 	return ringwire.RingListRequest{
-		Database: f.Database, Bucket: f.Bucket, Filter: filter, Fields: f.Fields,
+		Database: f.Database, Bucket: f.Bucket, Filter: filter, Fields: f.Fields, Sort: sort,
 		Limit: f.Limit, Cursor: cursor, Epoch: f.Epoch, Options: options,
 	}, nil
 }
@@ -611,17 +646,43 @@ func (f adminForm) ringAdmin() (ringwire.RingAdminRequest, error) {
 		return ringwire.RingAdminRequest{}, err
 	}
 	admin := ringwire.RingAdminRequest{
-		Cmd: f.Cmd, Database: f.Database, Name: f.Name, Bucket: f.Bucket, RF: f.RF, Storage: f.Storage, Durability: f.Durability,
+		Cmd: f.Cmd, Database: f.Database, Name: f.Name, Bucket: f.Bucket, RF: f.RF, Storage: f.Storage, Durability: f.Durability, Encryption: f.Encryption,
 		Fields: adminFieldsOf(f.Fields), Aggregates: aggregateDeclsOf(f.Aggregates), Add: adminFieldsOf(f.Add), Drop: f.Drop,
 		ExpireField: f.ExpireField, ExpirePaths: f.ExpirePaths, DropExpire: f.DropExpire, Slot: f.Slot, Anyway: f.Anyway,
 		Confirm: f.Confirm, ExpectBucketID: f.ExpectBucketID, To: f.To, Limit: f.Limit, Cursor: cursor,
 		NodeID: f.NodeID, DataAddr: f.DataAddr, Witness: f.Witness, AcceptLoss: f.AcceptLoss, KeyID: f.KeyID, Databases: f.Databases,
+		ClusterReset: f.Reset, Cancel: f.Cancel,
 	}
 	if admin.Snapshot, err = hexOf("admin.snapshot_hex", f.SnapshotHex); err != nil {
 		return ringwire.RingAdminRequest{}, err
 	}
 	if f.Set != nil {
-		admin.StaleReads = f.Set.StaleReads
+		set := map[string]any{}
+		if f.Set.StaleReads != nil {
+			set["stale_reads"] = *f.Set.StaleReads
+		}
+		if f.Set.HeartbeatMS != nil {
+			set["heartbeat_ms"] = *f.Set.HeartbeatMS
+		}
+		if f.Set.StepDownMS != nil {
+			set["step_down_ms"] = *f.Set.StepDownMS
+		}
+		if f.Set.FailoverMS != nil {
+			set["failover_ms"] = *f.Set.FailoverMS
+		}
+		if f.Set.DeadMS != nil {
+			set["dead_ms"] = *f.Set.DeadMS
+		}
+		if f.Set.ProbeIntervalMS != nil {
+			set["probe_interval_ms"] = *f.Set.ProbeIntervalMS
+		}
+		if f.Set.ProbeTimeoutMS != nil {
+			set["probe_timeout_ms"] = *f.Set.ProbeTimeoutMS
+		}
+		if f.Set.ProbeFailures != nil {
+			set["probe_failures"] = *f.Set.ProbeFailures
+		}
+		admin.ClusterSet = set
 	}
 	if f.User != nil {
 		user, err := f.User.ringUser()
