@@ -184,6 +184,9 @@ type adminForm struct {
 	Encryption     bool                `json:"encryption"`
 	Fields         []adminFieldForm    `json:"fields"`
 	Aggregates     []aggregateDeclForm `json:"aggregates"`
+	Indexes        []adminIndexForm    `json:"indexes"`
+	DropIndexes    []string            `json:"drop_indexes"`
+	AddIndex       []addIndexForm      `json:"add_index"`
 	Add            []adminFieldForm    `json:"add"`
 	Drop           []string            `json:"drop"`
 	ExpireField    string              `json:"expire_field"`
@@ -250,9 +253,25 @@ type grantForm struct {
 }
 
 type adminFieldForm struct {
-	Name string `json:"name"`
-	Type string `json:"type"`
-	Of   string `json:"of"`
+	Name  string `json:"name"`
+	Type  string `json:"type"`
+	Index string `json:"index"`
+	Of    string `json:"of"`
+}
+
+type adminIndexForm struct {
+	Name       string               `json:"name"`
+	Components []indexComponentForm `json:"components"`
+}
+
+type indexComponentForm struct {
+	Field string `json:"field"`
+	Desc  bool   `json:"desc"`
+}
+
+type addIndexForm struct {
+	Field  string `json:"field"`
+	Unique bool   `json:"unique"`
 }
 
 type aggregateDeclForm struct {
@@ -648,6 +667,7 @@ func (f adminForm) ringAdmin() (ringwire.RingAdminRequest, error) {
 	admin := ringwire.RingAdminRequest{
 		Cmd: f.Cmd, Database: f.Database, Name: f.Name, Bucket: f.Bucket, RF: f.RF, Storage: f.Storage, Durability: f.Durability, Encryption: f.Encryption,
 		Fields: adminFieldsOf(f.Fields), Aggregates: aggregateDeclsOf(f.Aggregates), Add: adminFieldsOf(f.Add), Drop: f.Drop,
+		Indexes: adminIndexesOf(f.Indexes), DropIndexes: f.DropIndexes, AddIndex: addIndexOf(f.AddIndex),
 		ExpireField: f.ExpireField, ExpirePaths: f.ExpirePaths, DropExpire: f.DropExpire, Slot: f.Slot, Anyway: f.Anyway,
 		Confirm: f.Confirm, ExpectBucketID: f.ExpectBucketID, To: f.To, Limit: f.Limit, Cursor: cursor,
 		NodeID: f.NodeID, DataAddr: f.DataAddr, Witness: f.Witness, AcceptLoss: f.AcceptLoss, KeyID: f.KeyID, Databases: f.Databases,
@@ -729,9 +749,29 @@ func adminFieldsOf(forms []adminFieldForm) []ringwire.RingAdminField {
 	}
 	fields := make([]ringwire.RingAdminField, len(forms))
 	for i, form := range forms {
-		fields[i] = ringwire.RingAdminField{Name: form.Name, Type: form.Type, Of: form.Of}
+		fields[i] = ringwire.RingAdminField{Name: form.Name, Type: form.Type, Index: form.Index, Of: form.Of}
 	}
 	return fields
+}
+
+func adminIndexesOf(forms []adminIndexForm) []ringwire.RingAdminIndex {
+	var indexes []ringwire.RingAdminIndex
+	for _, form := range forms {
+		index := ringwire.RingAdminIndex{Name: form.Name}
+		for _, component := range form.Components {
+			index.Components = append(index.Components, ringwire.RingAdminIndexComponent(component))
+		}
+		indexes = append(indexes, index)
+	}
+	return indexes
+}
+
+func addIndexOf(forms []addIndexForm) []ringwire.RingAdminFieldIndex {
+	var asked []ringwire.RingAdminFieldIndex
+	for _, form := range forms {
+		asked = append(asked, ringwire.RingAdminFieldIndex(form))
+	}
+	return asked
 }
 
 func aggregateDeclsOf(forms []aggregateDeclForm) []ringwire.AggregateDecl {
