@@ -86,6 +86,11 @@ var ringRowsAwaitingCodec = map[string]string{
 	"ring admin: show the global indexes of a database":                     "global-index",
 	"ring admin: drop a global index":                                       "global-index",
 	"ring admin refused: a drop global index whose confirm is another name": "global-index",
+	"ring admin: join_token":                                                "join-token",
+	"ring admin: join_token for a witness":                                  "join-token",
+	"ring admin: list the join tokens":                                      "join-token",
+	"ring admin: revoke a join token":                                       "join-token",
+	"ring admin: replace_node for a join token":                             "join-token",
 }
 
 // ringInputsFile is ring-inputs.json.
@@ -894,6 +899,9 @@ func ringAdminJSON(admin ringwire.RingAdminRequest) ringJSONObject {
 	if admin.Fields != nil {
 		object = object.member("fields", ringAdminFieldsJSON(admin.Fields))
 	}
+	if len(admin.Indexes) > 0 {
+		object = object.member("indexes", ringAdminIndexesJSON(admin.Indexes))
+	}
 	if len(admin.Aggregates) > 0 {
 		aggregates := make([]ringJSONObject, len(admin.Aggregates))
 		for index, aggregate := range admin.Aggregates {
@@ -907,6 +915,14 @@ func ringAdminJSON(admin ringwire.RingAdminRequest) ringJSONObject {
 	}
 	if admin.Drop != nil {
 		object = object.member("drop", admin.Drop)
+	}
+	object = object.memberWhen(len(admin.DropIndexes) > 0, "drop_indexes", admin.DropIndexes)
+	if len(admin.AddIndex) > 0 {
+		asked := make([]ringJSONObject, len(admin.AddIndex))
+		for position, field := range admin.AddIndex {
+			asked[position] = ringJSONObject{}.member("field", field.Field).memberWhen(field.Unique, "unique", true)
+		}
+		object = object.member("add_index", asked)
 	}
 	object = object.memberWhen(admin.ExpireField != "", "expire_field", admin.ExpireField)
 	object = object.memberWhen(admin.ExpirePaths != nil, "expire_paths", admin.ExpirePaths)
@@ -981,8 +997,22 @@ func ringAdminFieldsJSON(fields []ringwire.RingAdminField) []ringJSONObject {
 	rendered := make([]ringJSONObject, len(fields))
 	for index, field := range fields {
 		object := ringJSONObject{}.member("name", field.Name).member("type", field.Type)
+		object = object.memberWhen(field.Index != "", "index", field.Index)
 		object = object.memberWhen(field.Of != "", "of", field.Of)
 		rendered[index] = object
+	}
+	return rendered
+}
+
+// ringAdminIndexesJSON is the ordered indexes of a create_bucket or an alter_bucket.
+func ringAdminIndexesJSON(indexes []ringwire.RingAdminIndex) []ringJSONObject {
+	rendered := make([]ringJSONObject, len(indexes))
+	for position, index := range indexes {
+		components := make([]ringJSONObject, len(index.Components))
+		for place, component := range index.Components {
+			components[place] = ringJSONObject{}.member("field", component.Field).memberWhen(component.Desc, "desc", true)
+		}
+		rendered[position] = ringJSONObject{}.member("name", index.Name).member("components", components)
 	}
 	return rendered
 }

@@ -321,21 +321,21 @@ var refusalTexts = map[Code]map[Condition]conditionText{
 		CondStaleEpoch: {KindCLI, `slot <slot> of <db> is owned by <owner> at epoch <e> and this request carried epoch <e_seen>, so the two sides disagree and nothing was applied (a table older than the node, and a node that learned a higher epoch from a frame, both land here). Refresh with 'show placement for <id> in <db>.<bucket>' and retry`},
 	},
 	CodeOwnerDown: {
-		CondOwnerDown: {KindCLI, `<op> <db>.<bucket>: <owner> owns <n> of the 8192 slots this call must read and did not answer, so a partial result would look complete. Nothing was returned. Run 'nodes' to see <owner>; retry in a few seconds, or start its replacement with 'replace-node <owner> --with <owner>@<addr> --key-id <key id>'`},
+		CondOwnerDown: {KindCLI, `<op> <db>.<bucket>: <owner> owns <n> of the 8192 slots this call must read and did not answer, so a partial result would look complete. Nothing was returned. Run 'nodes' to see <owner>; retry in a few seconds, or replace it: run 'replace-node <owner>' on a member and start <owner> on an empty ring directory with the line it prints`},
 	},
 	CodeNoQuorum: {
 		CondNoQuorum: {KindCLI, `this node cannot see a majority of the cluster's <v> voters (its last confirmed majority round was <age>), so it refuses reads and writes: what it holds may be missing acknowledged writes. Run 'nodes' to see which voters are down, and retry when a majority answers`},
 	},
 	CodeRFUnsupported: {
-		CondRFUnsupported: {KindCLI, `replication factor <rf> needs at least 3 voters, at least <rf> of them holding data; this cluster has <v> voters and <d> data members. Run 'nodes' to see the members, add a data node with 'join <node>@<addr> --key-id <key id>', or set 'alter database <db> { replication_factor: <n> }'`},
+		CondRFUnsupported: {KindCLI, `replication factor <rf> needs at least 3 voters, at least <rf> of them holding data; this cluster has <v> voters and <d> data members. Run 'nodes' to see the members, add a data node (run 'join-token' on a member and start the new node with the line it prints), or set 'alter database <db> { replication_factor: <n> }'`},
 		// A create that is refused did not make the database, so the alter form cannot be
 		// its fix: the two create texts name only the command that works, and only the
 		// condition that failed.
-		CondRFUnsupportedCreateVoters: {KindCLI, `replication factor <rf> needs at least 3 voters, and this cluster has <v>. Nothing was created. Run 'nodes' to see the members, add a voter with 'join <node>@<addr> --key-id <key id>', then re-run 'create database <db>'`},
-		CondRFUnsupportedCreateData:   {KindCLI, `replication factor <rf> needs at least <rf> data members, and this cluster has <d>. Nothing was created. Run 'nodes' to see the members, add a data node with 'join <node>@<addr> --key-id <key id>', then re-run 'create database <db>'`},
+		CondRFUnsupportedCreateVoters: {KindCLI, `replication factor <rf> needs at least 3 voters, and this cluster has <v>. Nothing was created. Run 'nodes' to see the members, add a voter (run 'join-token' on a member and start the new node with the line it prints), then re-run 'create database <db>'`},
+		CondRFUnsupportedCreateData:   {KindCLI, `replication factor <rf> needs at least <rf> data members, and this cluster has <d>. Nothing was created. Run 'nodes' to see the members, add a data node (run 'join-token' on a member and start the new node with the line it prints), then re-run 'create database <db>'`},
 		// An alter that is refused changed nothing, so it names the alter that works once the
 		// cluster has what the factor needs.
-		CondRFUnsupportedAlterVoters: {KindCLI, `replication factor <rf> needs at least 3 voters, and this cluster has <v>. Nothing was changed. Run 'nodes' to see the members. A witness is the way to add a voter now: it holds no data and is not held back by a database at replication factor 1. Start a node with cluster.witness: true (HOARDDB_CLUSTER_WITNESS=true), run 'join <node>@<addr> --key-id <key id>' with the key id it printed at start-up, then run 'alter database <db> { replication_factor: <n> }' again`},
+		CondRFUnsupportedAlterVoters: {KindCLI, `replication factor <rf> needs at least 3 voters, and this cluster has <v>. Nothing was changed. Run 'nodes' to see the members. A witness is the way to add a voter now: it holds no data and is not held back by a database at replication factor 1. Run 'join-token --witness' on a member, start a node with cluster.witness: true (HOARDDB_CLUSTER_WITNESS=true) and the line the statement prints, then run 'alter database <db> { replication_factor: <n> }' again`},
 		CondRFUnsupportedAlterData:   {KindCLI, `replication factor <rf> needs at least <rf> active data members, and this cluster has <d>. Nothing was changed. Run 'nodes' to see the members. A data node must exist for each copy, and a data node can join only while no database is at replication factor 1, so a cluster whose database keeps one copy cannot add a data node in place. Today the way to a second copy is to dump the database with hoarddb dump, create it again at the factor you want with 'create database <db> { replication_factor: <n> }' on a cluster that has <rf> data nodes, and restore it with hoarddb restore`},
 	},
 	CodeLeaseLapsed: {
@@ -367,10 +367,10 @@ var refusalTexts = map[Code]map[Condition]conditionText{
 		// A SEEDED or RETIRE built for an earlier life of a member (BUG-0970): a replace or a return cleared that
 		// life's bits, and the report would set them again. The reporter reads its records again by itself.
 		CondStaleSeedReport: {KindCLI, `seed report of <node> was built for incarnation <got> and <node> is at incarnation <committed> now, so it describes a life this cluster no longer counts and changed no bits. Nothing was changed. The node reports again from the pairs it holds now, so no action is needed; run 'nodes' to see its incarnation, and 'status seeding' on the node to follow the report`},
-		CondConflict:        {KindCLI, `node "<node>" is still <state> at epoch <e>, so a replacement cannot take its identity: two nodes writing as <node> would both own its slots. Stop it and wait for it to be declared down ('nodes' shows the state), then 'replace-node <node> --with <node>@<addr> --key-id <key id>'`},
+		CondConflict:        {KindCLI, `node "<node>" is still <state> at epoch <e>, so a replacement cannot take its identity: two nodes writing as <node> would both own its slots. Stop it and wait for it to be declared down ('nodes' shows the state), then run 'replace-node <node>' on a member and start <node> on an empty ring directory with the line it prints`},
 	},
 	CodeClusterMismatch: {
-		CondClusterMismatch: {KindCLI, `node "<node>" belongs to cluster <node_cluster>… but this node belongs to cluster <this_cluster>…. Start it with 'join <node>@<seed_addr> --key-id <key id>'; its own state is discarded and its documents are re-seeded`},
+		CondClusterMismatch: {KindCLI, `node "<node>" belongs to cluster <node_cluster>… but this node belongs to cluster <this_cluster>…. To move it here, run 'join-token' on a member of this cluster and start <node> on an empty ring directory with the line it prints; it keeps none of its own state and its documents are re-seeded`},
 	},
 	CodeNotADataNode: {
 		CondNotADataNode: {KindCLI, `node "<node>" is a witness: it holds the cluster state and a vote, and no documents. Send this to a data node ('nodes' marks each node data or witness)`},

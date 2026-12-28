@@ -68,8 +68,8 @@ const (
 	ringAdminSmallBody = 8 << 10
 	// ringAdminCreateBody bounds a create_bucket and an alter_bucket: 999 fields of two 255-byte strings fit in 1 MiB.
 	ringAdminCreateBody = 1 << 20
-	// ringAdminDepth is the document, the fields array and one field document.
-	ringAdminDepth = 4
+	// ringAdminDepth is the document, the indexes array, one index, its components array and one component.
+	ringAdminDepth = 5
 	// ringAdminReplyDepth is one more: a show_users reply is the document, the users array, a user document, its
 	// roles array and a grant document.
 	ringAdminReplyDepth = 5
@@ -98,6 +98,8 @@ var adminSynonyms = map[string]string{
 // RingAdminField is one declared field of a create_bucket: a name and a canonical type word.
 type RingAdminField struct {
 	Name, Type string
+	// Index is "indexed", "unique", or "" for a field with no index.
+	Index string
 	// Of is "<Bucket>" or "<Database>.<Bucket>" for a field declared of another bucket's
 	// ids; empty for none.
 	Of string
@@ -133,9 +135,16 @@ type RingAdminRequest struct {
 	// Aggregates are the maintained aggregates of the new bucket's store fields; only
 	// create_bucket takes it and it is left off the wire when empty.
 	Aggregates []AggregateDecl
+	// Indexes are the ordered indexes a create_bucket declares or an alter_bucket adds. AddIndex names
+	// declared fields an alter_bucket starts to index. DropIndexes names what an alter_bucket stops
+	// indexing: an ordered index by its name, or a declared field, whose values stay. Each is left off
+	// the wire when empty.
+	Indexes     []RingAdminIndex
+	AddIndex    []RingAdminFieldIndex
+	DropIndexes []string
 	// Add and Drop are the fields an alter_bucket adds, with their canonical type words, and
 	// the names of the fields it drops. Both are non-nil (possibly empty) for alter_bucket,
-	// at least one is non-empty, and both are nil for every other command.
+	// and both are nil for every other command. An alter changes at least one thing.
 	Add  []RingAdminField
 	Drop []string
 	// ExpireField is the datetime field a create_bucket expires its documents at, or the one an
@@ -219,9 +228,10 @@ type adminCreateDatabaseDoc struct {
 type adminFieldDoc struct {
 	Name string `bson:"name"`
 	Type string `bson:"type"`
-	// Of is left out for a field with no reference, so a create without 'of' encodes as it
-	// always did. The index member of the indexes slice will sit between type and of.
-	Of string `bson:"of,omitempty"`
+	// Index and Of are left out for a field with no index and no reference, so a create without
+	// them encodes as it always did.
+	Index string `bson:"index,omitempty"`
+	Of    string `bson:"of,omitempty"`
 }
 
 type adminAggregateDoc struct {
@@ -236,6 +246,7 @@ type adminCreateBucketDoc struct {
 	Database   string              `bson:"database"`
 	Name       string              `bson:"name"`
 	Fields     []adminFieldDoc     `bson:"fields"`
+	Indexes    []adminIndexDoc     `bson:"indexes,omitempty"`
 	Aggregates []adminAggregateDoc `bson:"aggregates,omitempty"`
 	// The expiry members are left out when the bucket declares none, so a create that names no
 	// expiry is the document every earlier build sent. Paths are sorted by field name.
@@ -254,9 +265,14 @@ type adminAlterDoc struct {
 	Bucket   string          `bson:"bucket"`
 	Add      []adminFieldDoc `bson:"add"`
 	Drop     []string        `bson:"drop"`
+	// Left out unless the alter adds an ordered index, or drops an index of either kind.
+	Indexes     []adminIndexDoc `bson:"indexes,omitempty"`
+	DropIndexes []string        `bson:"drop_indexes,omitempty"`
 	// Left out unless the alter changes expiry.
 	ExpireField string `bson:"expire_field,omitempty"`
 	DropExpire  bool   `bson:"drop_expire,omitempty"`
+	// Left out unless the alter indexes a declared field.
+	AddIndex []adminFieldIndexDoc `bson:"add_index,omitempty"`
 }
 
 type adminAlterDatabaseDoc struct {
@@ -445,6 +461,9 @@ func checkAdminFieldList(cmd string, fields []RingAdminField) error {
 		if err := checkAdminTypeWord(cmd, i, field); err != nil {
 			return err
 		}
+		if err := checkAdminIndexWord(cmd, field); err != nil {
+			return err
+		}
 		if err := checkAdminOf(cmd, i, field); err != nil {
 			return err
 		}
@@ -477,8 +496,8 @@ func checkAdminAlter(req RingAdminRequest) error {
 	if req.ExpireField != "" && req.DropExpire {
 		return Refusal("EXPIRE_TWICE: alter_bucket sets expire_field and drop_expire together, and one alter changes the expiry once. Send 'alter bucket <name> in <db> { set expire at <Field> }' or 'alter bucket <name> in <db> { drop expire at }', not both")
 	}
-	if len(req.Add) == 0 && len(req.Drop) == 0 && req.ExpireField == "" && !req.DropExpire {
-		return Refusal("alter_bucket: add and drop are both empty, so there is nothing to change. Send a field to add as {name, type}, or the name of a field to drop, or expire_field or drop_expire to change the expiry")
+	if len(req.Add) == 0 && len(req.Drop) == 0 && req.ExpireField == "" && !req.DropExpire && len(req.Indexes) == 0 && len(req.AddIndex) == 0 && len(req.DropIndexes) == 0 {
+		return Refusal("alter_bucket: add and drop are both empty, so there is nothing to change. Send a field to add as {name, type}, or the name of a field to drop, or expire_field or drop_expire to change the expiry, or add_index or drop_indexes to change which fields are indexed, or indexes to declare an ordered index")
 	}
 	if len(req.Add) > MaxUserFields || len(req.Drop) > MaxUserFields {
 		return Refusal("alter_bucket: add holds %d entries and drop %d, and a bucket declares at most %d fields. Send fewer, or split the change into two alters", len(req.Add), len(req.Drop), MaxUserFields)
@@ -486,12 +505,23 @@ func checkAdminAlter(req RingAdminRequest) error {
 	if err := checkAdminFieldList(AdminAlterBucket, req.Add); err != nil {
 		return err
 	}
-	for i, name := range req.Drop {
+	if err := checkAdminIndexes(AdminAlterBucket, req.Indexes, req.DropIndexes); err != nil {
+		return err
+	}
+	if err := checkAdminFieldNames("drop", req.Drop); err != nil {
+		return err
+	}
+	return checkAdminAddIndex(req.AddIndex)
+}
+
+// checkAdminFieldNames bounds the declared fields one member of an alter_bucket names.
+func checkAdminFieldNames(member string, names []string) error {
+	for i, name := range names {
 		if len(name) == 0 || len(name) > ringMaxFieldWord {
-			return Refusal("alter_bucket: drop %d is a name of %d bytes and a field name is 1 to %d. Send a name that describe bucket lists", i, len(name), ringMaxFieldWord)
+			return Refusal("alter_bucket: %s %d is a name of %d bytes and a field name is 1 to %d. Send a name that describe bucket lists", member, i, len(name), ringMaxFieldWord)
 		}
 		if !utf8.ValidString(name) || strings.IndexFunc(name, unicode.IsControl) >= 0 {
-			return Refusal("alter_bucket: drop %d is not printable UTF-8. Send a name that describe bucket lists", i)
+			return Refusal("alter_bucket: %s %d is not printable UTF-8. Send a name that describe bucket lists", member, i)
 		}
 	}
 	return nil
@@ -511,12 +541,12 @@ func adminStray(req RingAdminRequest, takes string) error {
 	}
 	set := map[string]bool{
 		"database": req.Database != "", "name": req.Name != "", "bucket": req.Bucket != "", "rf": req.RF != nil, "storage": req.Storage != "", "durability": req.Durability != "", "encryption": req.Encryption,
-		"fields": req.Fields != nil, "aggregates": len(req.Aggregates) > 0, "limit": req.Limit != nil, "cursor": len(req.Cursor) != 0,
+		"fields": req.Fields != nil, "indexes": len(req.Indexes) > 0, "drop_indexes": len(req.DropIndexes) > 0, "add_index": len(req.AddIndex) > 0, "aggregates": len(req.Aggregates) > 0, "limit": req.Limit != nil, "cursor": len(req.Cursor) != 0,
 		"expire_field": req.ExpireField != "", "expire_paths": req.ExpirePaths != nil, "drop_expire": req.DropExpire,
 		"add": req.Add != nil, "drop": req.Drop != nil, "expect_bucket_id": req.ExpectBucketID != 0, "confirm": req.Confirm != "", "slot": req.Slot != nil, "anyway": req.Anyway, "to": req.To != 0,
 		"snapshot": req.Snapshot != nil, "databases": req.Databases != nil, "set": req.StaleReads != nil || len(req.ClusterSet) > 0, "reset": len(req.ClusterReset) > 0,
 	}
-	for _, member := range []string{"database", "name", "bucket", "rf", "storage", "durability", "encryption", "fields", "aggregates", "add", "drop", "expire_field", "expire_paths", "drop_expire", "slot", "anyway", "to", "limit", "cursor", "expect_bucket_id", "confirm", "snapshot", "databases", "set", "reset"} {
+	for _, member := range []string{"database", "name", "bucket", "rf", "storage", "durability", "encryption", "fields", "indexes", "drop_indexes", "aggregates", "add", "drop", "add_index", "expire_field", "expire_paths", "drop_expire", "slot", "anyway", "to", "limit", "cursor", "expect_bucket_id", "confirm", "snapshot", "databases", "set", "reset"} {
 		if set[member] && adminExpireMemberOf(req.Cmd, member) {
 			continue // create_bucket and alter_bucket take these; their own checks name which
 		}
@@ -559,7 +589,7 @@ func checkAdminCreateDatabase(req RingAdminRequest) error {
 }
 
 func checkAdminCreateBucket(req RingAdminRequest) error {
-	if err := adminStray(req, "database name fields aggregates"); err != nil {
+	if err := adminStray(req, "database name fields indexes aggregates"); err != nil {
 		return err
 	}
 	if err := checkAdminName(req.Cmd, "database", req.Database); err != nil {
@@ -568,11 +598,14 @@ func checkAdminCreateBucket(req RingAdminRequest) error {
 	if err := checkAdminName(req.Cmd, "name", req.Name); err != nil {
 		return err
 	}
+	if err := checkAdminIndexes(req.Cmd, req.Indexes, nil); err != nil {
+		return err
+	}
 	return checkAdminFields(req.Fields)
 }
 
 func checkAdminAlterBucket(req RingAdminRequest) error {
-	if err := adminStray(req, "database bucket add drop"); err != nil {
+	if err := adminStray(req, "database bucket add drop indexes drop_indexes add_index"); err != nil {
 		return err
 	}
 	if err := checkAdminName(req.Cmd, "database", req.Database); err != nil {
@@ -749,7 +782,7 @@ func adminDocOf(req RingAdminRequest) any {
 		for _, aggregate := range req.Aggregates {
 			aggregates = append(aggregates, adminAggregateDoc(aggregate))
 		}
-		return adminCreateBucketDoc{Cmd: req.Cmd, Database: req.Database, Name: req.Name, Fields: fields, Aggregates: aggregates,
+		return adminCreateBucketDoc{Cmd: req.Cmd, Database: req.Database, Name: req.Name, Fields: fields, Indexes: adminIndexDocs(req.Indexes), Aggregates: aggregates,
 			ExpireField: req.ExpireField, ExpirePaths: adminExpirePathDocs(req.ExpirePaths)}
 	case AdminAlterBucket:
 		added := make([]adminFieldDoc, 0, len(req.Add))
@@ -761,7 +794,8 @@ func adminDocOf(req RingAdminRequest) any {
 			dropped = []string{}
 		}
 		return adminAlterDoc{Cmd: req.Cmd, Database: req.Database, Bucket: req.Bucket, Add: added, Drop: dropped,
-			ExpireField: req.ExpireField, DropExpire: req.DropExpire}
+			Indexes: adminIndexDocs(req.Indexes), DropIndexes: req.DropIndexes,
+			ExpireField: req.ExpireField, DropExpire: req.DropExpire, AddIndex: adminFieldIndexDocs(req.AddIndex)}
 	case AdminDropBucket:
 		doc := adminDropDoc{Cmd: req.Cmd, Database: req.Database, Bucket: req.Bucket, Confirm: req.Confirm}
 		if req.ExpectBucketID != 0 {
@@ -895,7 +929,7 @@ func unpackAdmin(cmd string, raw []byte) (RingAdminRequest, error) {
 		for _, aggregate := range doc.Aggregates {
 			aggregates = append(aggregates, AggregateDecl(aggregate))
 		}
-		return RingAdminRequest{Cmd: cmd, Database: doc.Database, Name: doc.Name, Fields: fields, Aggregates: aggregates,
+		return RingAdminRequest{Cmd: cmd, Database: doc.Database, Name: doc.Name, Fields: fields, Indexes: adminIndexesOf(doc.Indexes), Aggregates: aggregates,
 			ExpireField: doc.ExpireField, ExpirePaths: adminExpirePathMap(doc.ExpirePaths)}, nil
 	case AdminAlterBucket:
 		var doc adminAlterDoc
@@ -911,7 +945,8 @@ func unpackAdmin(cmd string, raw []byte) (RingAdminRequest, error) {
 			dropped = []string{}
 		}
 		return RingAdminRequest{Cmd: cmd, Database: doc.Database, Bucket: doc.Bucket, Add: added, Drop: dropped,
-			ExpireField: doc.ExpireField, DropExpire: doc.DropExpire}, nil
+			Indexes: adminIndexesOf(doc.Indexes), DropIndexes: doc.DropIndexes,
+			ExpireField: doc.ExpireField, DropExpire: doc.DropExpire, AddIndex: adminFieldIndexesOf(doc.AddIndex)}, nil
 	case AdminDropBucket:
 		var doc adminDropDoc
 		if err := bson.Unmarshal(raw, &doc); err != nil {
@@ -995,6 +1030,15 @@ type RingAdminReplyField struct {
 	ID uint16
 	// Name and Type are the declared name and canonical type word.
 	Name, Type string
+	// Index is "indexed" or "unique" for a field that carries an index; empty for none.
+	Index string
+	// IndexState is "building" while the index is being built and "conflicted" once a unique build
+	// failed; empty for an index that lists use and for a field with none.
+	IndexState string
+	// IndexBuilt is how many of the Slots slots are built; set only while IndexState is "building".
+	IndexBuilt int
+	// IndexFailure names the documents that ended the build of this field's index; empty otherwise.
+	IndexFailure string
 	// Of is the bucket the field is declared of, "<Bucket>", "<Database>.<Bucket>" when it
 	// lives in another database, or "#<id>" when the bucket is gone; empty for none.
 	Of string
@@ -1077,6 +1121,12 @@ type RingAdminReply struct {
 	// Aggregates answers the same three commands with the bucket's maintained aggregates;
 	// nil when it declares none.
 	Aggregates []RingAdminReplyAggregate
+	// Indexes answers the same three commands with the bucket's ordered indexes; nil when it
+	// declares none.
+	Indexes []RingAdminReplyIndex
+	// GlobalIndexes answers describe_bucket with the names of the global indexes the bucket is in;
+	// nil when it is in none.
+	GlobalIndexes []string
 	// Buckets, More and Cursor answer show_buckets. Buckets is non-nil, possibly empty.
 	Buckets []RingAdminListed
 	More    bool
@@ -1162,10 +1212,15 @@ type adminSyncDatabaseReplyDoc struct {
 }
 
 type adminReplyFieldDoc struct {
-	ID   int32  `bson:"id"`
-	Name string `bson:"name"`
-	Type string `bson:"type"`
-	Of   string `bson:"of,omitempty"`
+	ID    int32  `bson:"id"`
+	Name  string `bson:"name"`
+	Type  string `bson:"type"`
+	Index string `bson:"index,omitempty"`
+	// The three members below are written only for a field whose index is not ready.
+	IndexState   string `bson:"index_state,omitempty"`
+	IndexBuilt   int32  `bson:"index_built,omitempty"`
+	IndexFailure string `bson:"index_failure,omitempty"`
+	Of           string `bson:"of,omitempty"`
 }
 
 type adminBucketReplyDoc struct {
@@ -1175,6 +1230,7 @@ type adminBucketReplyDoc struct {
 	DeclVersion       int64                    `bson:"decl_version"`
 	SchemaVersionSeen int64                    `bson:"schema_version_seen"`
 	Fields            []adminReplyFieldDoc     `bson:"fields"`
+	Indexes           []adminReplyIndexDoc     `bson:"indexes,omitempty"`
 	Aggregates        []adminReplyAggregateDoc `bson:"aggregates,omitempty"`
 	// The bucket's expiry as it reads now, left out when it declares none.
 	ExpireField  string               `bson:"expire_field,omitempty"`
@@ -1182,6 +1238,8 @@ type adminBucketReplyDoc struct {
 	// The entries past their time and not yet removed, left out when zero.
 	ExpirePending     int64 `bson:"expire_pending,omitempty"`
 	ExpirePendingMore bool  `bson:"expire_pending_more,omitempty"`
+	// The global indexes the bucket is in, by name, left out when it is in none.
+	GlobalIndexes []string `bson:"global_indexes,omitempty"`
 }
 
 type adminReplyAggregateDoc struct {
@@ -1252,7 +1310,7 @@ func checkAdminState(state string) error {
 }
 
 func checkRingAdminReply(reply RingAdminReply) error {
-	zeroBucket := reply.BucketID == 0 && reply.State == "" && reply.DeclVersion == 0 && reply.SchemaVersionSeen == 0 && reply.Fields == nil && reply.Aggregates == nil
+	zeroBucket := reply.BucketID == 0 && reply.State == "" && reply.DeclVersion == 0 && reply.SchemaVersionSeen == 0 && reply.Fields == nil && reply.Indexes == nil && reply.Aggregates == nil
 	zeroList := reply.Buckets == nil && !reply.More && len(reply.Cursor) == 0
 	zeroDatabase := reply.DatabaseID == 0 && reply.RF == 0 && reply.Storage == "" && reply.Durability == "" && !reply.Encryption && reply.MemoryBytes == 0 && reply.MemoryCapBytes == 0
 	zeroDatabaseList := reply.Name == "" && reply.Databases == nil
@@ -1264,6 +1322,9 @@ func checkRingAdminReply(reply RingAdminReply) error {
 	}
 	if (reply.GrantsKept != 0 || reply.LoginsKept != 0) && reply.Cmd != AdminDropDatabase {
 		return Refusal("a %s reply holds no grants_kept or logins_kept, which only drop_database answers with", reply.Cmd)
+	}
+	if reply.GlobalIndexes != nil && reply.Cmd != AdminDescribeBucket {
+		return Refusal("a %s reply holds no global_indexes, which only a describe_bucket reply answers with", reply.Cmd)
 	}
 	if reply.Node != nil && reply.Cmd != AdminDescribeNode {
 		return Refusal("a %s reply holds no node, which only a describe_node reply answers with", reply.Cmd)
@@ -1383,7 +1444,11 @@ func checkRingAdminReply(reply RingAdminReply) error {
 			if len(field.Name) == 0 || len(field.Name) > ringMaxFieldWord || len(field.Type) == 0 || len(field.Type) > ringMaxFieldWord {
 				return Refusal("field %d has a name of %d bytes and a type of %d, each 1 to %d", field.ID, len(field.Name), len(field.Type), ringMaxFieldWord)
 			}
+			if err := checkReplyFieldIndex(reply.Cmd, field); err != nil {
+				return err
+			}
 		}
+		return checkReplyIndexes(reply)
 	case AdminShowBuckets:
 		if reply.Buckets == nil || !zeroBucket || !zeroDatabase || !zeroDatabaseList {
 			return Refusal("a show_buckets reply is buckets, more and cursor, and nothing else")
@@ -1533,16 +1598,17 @@ func adminReplyDocOf(reply RingAdminReply) any {
 	case AdminCreateBucket, AdminAlterBucket, AdminDescribeBucket:
 		fields := make([]adminReplyFieldDoc, 0, len(reply.Fields))
 		for _, field := range reply.Fields {
-			fields = append(fields, adminReplyFieldDoc{ID: int32(field.ID), Name: field.Name, Type: field.Type, Of: field.Of})
+			fields = append(fields, adminReplyFieldDoc{ID: int32(field.ID), Name: field.Name, Type: field.Type, Index: field.Index,
+				IndexState: field.IndexState, IndexBuilt: int32(field.IndexBuilt), IndexFailure: field.IndexFailure, Of: field.Of})
 		}
 		var aggregates []adminReplyAggregateDoc
 		for _, aggregate := range reply.Aggregates {
 			aggregates = append(aggregates, adminReplyAggregateDoc{Store: aggregate.Store, ID: int32(aggregate.ID), Kind: aggregate.Kind, Field: aggregate.Field, By: aggregate.By, State: aggregate.State})
 		}
 		return adminBucketReplyDoc{Cmd: reply.Cmd, BucketID: adminBucketIDText(reply.BucketID), State: reply.State,
-			DeclVersion: reply.DeclVersion, SchemaVersionSeen: reply.SchemaVersionSeen, Fields: fields, Aggregates: aggregates,
+			DeclVersion: reply.DeclVersion, SchemaVersionSeen: reply.SchemaVersionSeen, Fields: fields, Indexes: adminReplyIndexDocs(reply.Indexes), Aggregates: aggregates,
 			ExpireField: reply.ExpireField, ExpireStores: adminExpireStoreDocs(reply.ExpireStores),
-			ExpirePending: reply.ExpirePending, ExpirePendingMore: reply.ExpirePendingMore}
+			ExpirePending: reply.ExpirePending, ExpirePendingMore: reply.ExpirePendingMore, GlobalIndexes: reply.GlobalIndexes}
 	}
 	if reply.Cmd == AdminShowDatabases {
 		databases := make([]adminListedDatabaseDoc, 0, len(reply.Databases))
@@ -1717,7 +1783,8 @@ func unpackAdminReply(cmd string, raw []byte) (RingAdminReply, error) {
 			if field.ID < 1 || field.ID > 0xFFFF {
 				return RingAdminReply{}, Refusal("field id %d is not 1 to 65535", field.ID)
 			}
-			fields = append(fields, RingAdminReplyField{ID: uint16(field.ID), Name: field.Name, Type: field.Type, Of: field.Of})
+			fields = append(fields, RingAdminReplyField{ID: uint16(field.ID), Name: field.Name, Type: field.Type, Index: field.Index,
+				IndexState: field.IndexState, IndexBuilt: int(field.IndexBuilt), IndexFailure: field.IndexFailure, Of: field.Of})
 		}
 		var aggregates []RingAdminReplyAggregate
 		for _, aggregate := range doc.Aggregates {
@@ -1727,7 +1794,10 @@ func unpackAdminReply(cmd string, raw []byte) (RingAdminReply, error) {
 			aggregates = append(aggregates, RingAdminReplyAggregate{Store: aggregate.Store, ID: uint8(aggregate.ID), Kind: aggregate.Kind, Field: aggregate.Field, By: aggregate.By, State: aggregate.State})
 		}
 		reply := RingAdminReply{Cmd: cmd, BucketID: id, State: doc.State, DeclVersion: doc.DeclVersion, SchemaVersionSeen: doc.SchemaVersionSeen, Fields: fields, Aggregates: aggregates, ExpireField: doc.ExpireField,
-			ExpirePending: doc.ExpirePending, ExpirePendingMore: doc.ExpirePendingMore}
+			ExpirePending: doc.ExpirePending, ExpirePendingMore: doc.ExpirePendingMore, GlobalIndexes: doc.GlobalIndexes}
+		if reply.Indexes, err = adminReplyIndexesOf(doc.Indexes); err != nil {
+			return RingAdminReply{}, err
+		}
 		if doc.ExpirePending < 0 {
 			return RingAdminReply{}, Refusal("expire_pending %d is negative", doc.ExpirePending)
 		}

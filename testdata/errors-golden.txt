@@ -32,22 +32,22 @@ node n2 is not the owner of "u-1" in app.users at epoch 3: n1 owns slot 17. Noth
 slot 17 of app is owned by n1 at epoch 3 and this request carried epoch 2, so the two sides disagree and nothing was applied (a table older than the node, and a node that learned a higher epoch from a frame, both land here). Refresh with 'show placement for u-1 in app.users' and retry
 
 == OWNER_DOWN 0x15 exit=8
-create bucket app.users: n1 owns 5 of the 8192 slots this call must read and did not answer, so a partial result would look complete. Nothing was returned. Run 'nodes' to see n1; retry in a few seconds, or start its replacement with 'replace-node n1 --with n1@192.0.2.1:7000 --key-id <key id>'
+create bucket app.users: n1 owns 5 of the 8192 slots this call must read and did not answer, so a partial result would look complete. Nothing was returned. Run 'nodes' to see n1; retry in a few seconds, or replace it: run 'replace-node n1' on a member and start n1 on an empty ring directory with the line it prints
 
 == NO_QUORUM 0x16 exit=8
 this node cannot see a majority of the cluster's 3 voters (its last confirmed majority round was V_age), so it refuses reads and writes: what it holds may be missing acknowledged writes. Run 'nodes' to see which voters are down, and retry when a majority answers
 
 == RF_UNSUPPORTED 0x17 exit=2
-replication factor 3 needs at least 3 voters, at least 3 of them holding data; this cluster has 3 voters and 2 data members. Run 'nodes' to see the members, add a data node with 'join n2@192.0.2.1:7000 --key-id <key id>', or set 'alter database app { replication_factor: 5 }'
+replication factor 3 needs at least 3 voters, at least 3 of them holding data; this cluster has 3 voters and 2 data members. Run 'nodes' to see the members, add a data node (run 'join-token' on a member and start the new node with the line it prints), or set 'alter database app { replication_factor: 5 }'
 
 == RF_UNSUPPORTED (create, voters) 0x17 exit=2
-replication factor 3 needs at least 3 voters, and this cluster has 3. Nothing was created. Run 'nodes' to see the members, add a voter with 'join n2@192.0.2.1:7000 --key-id <key id>', then re-run 'create database app'
+replication factor 3 needs at least 3 voters, and this cluster has 3. Nothing was created. Run 'nodes' to see the members, add a voter (run 'join-token' on a member and start the new node with the line it prints), then re-run 'create database app'
 
 == RF_UNSUPPORTED (create, data members) 0x17 exit=2
-replication factor 3 needs at least 3 data members, and this cluster has 2. Nothing was created. Run 'nodes' to see the members, add a data node with 'join n2@192.0.2.1:7000 --key-id <key id>', then re-run 'create database app'
+replication factor 3 needs at least 3 data members, and this cluster has 2. Nothing was created. Run 'nodes' to see the members, add a data node (run 'join-token' on a member and start the new node with the line it prints), then re-run 'create database app'
 
 == RF_UNSUPPORTED (alter, voters) 0x17 exit=2
-replication factor 3 needs at least 3 voters, and this cluster has 3. Nothing was changed. Run 'nodes' to see the members. A witness is the way to add a voter now: it holds no data and is not held back by a database at replication factor 1. Start a node with cluster.witness: true (HOARDDB_CLUSTER_WITNESS=true), run 'join n2@192.0.2.1:7000 --key-id <key id>' with the key id it printed at start-up, then run 'alter database app { replication_factor: 5 }' again
+replication factor 3 needs at least 3 voters, and this cluster has 3. Nothing was changed. Run 'nodes' to see the members. A witness is the way to add a voter now: it holds no data and is not held back by a database at replication factor 1. Run 'join-token --witness' on a member, start a node with cluster.witness: true (HOARDDB_CLUSTER_WITNESS=true) and the line the statement prints, then run 'alter database app { replication_factor: 5 }' again
 
 == LEASE_LAPSED 0x18 exit=8
 node n2 stopped serving reads and writes V_lapsed_ms ms ago because it could not renew its lease (step_down_ms V_step_down_ms). Nothing was written. Run 'nodes': the cluster elects an owner for the slot, then retry; 'show placement for u-1 in app.users' names it
@@ -68,13 +68,13 @@ cannot catch n2 up for slot 17 of app from the log of V_source: it needs the rec
 refused: the cluster state moved to state_seq 5 while this command was built on 4. Nothing was changed. Re-run it ('nodes' prints the current state_seq)
 
 == CONFLICT 0x1D exit=8
-node "n2" is still active at epoch 3, so a replacement cannot take its identity: two nodes writing as n2 would both own its slots. Stop it and wait for it to be declared down ('nodes' shows the state), then 'replace-node n2 --with n2@192.0.2.1:7000 --key-id <key id>'
+node "n2" is still active at epoch 3, so a replacement cannot take its identity: two nodes writing as n2 would both own its slots. Stop it and wait for it to be declared down ('nodes' shows the state), then run 'replace-node n2' on a member and start n2 on an empty ring directory with the line it prints
 
 == CONFLICT (stale seed report) 0x1D exit=8
 seed report of n2 was built for incarnation V_got and n2 is at incarnation V_committed now, so it describes a life this cluster no longer counts and changed no bits. Nothing was changed. The node reports again from the pairs it holds now, so no action is needed; run 'nodes' to see its incarnation, and 'status seeding' on the node to follow the report
 
 == CLUSTER_MISMATCH 0x1E exit=2
-node "n2" belongs to cluster V_node_cluster… but this node belongs to cluster V_this_cluster…. Start it with 'join n2@V_seed_addr --key-id <key id>'; its own state is discarded and its documents are re-seeded
+node "n2" belongs to cluster V_node_cluster… but this node belongs to cluster V_this_cluster…. To move it here, run 'join-token' on a member of this cluster and start n2 on an empty ring directory with the line it prints; it keeps none of its own state and its documents are re-seeded
 
 == NOT_A_DATA_NODE 0x1F exit=2
 node "n2" is a witness: it holds the cluster state and a vote, and no documents. Send this to a data node ('nodes' marks each node data or witness)

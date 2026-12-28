@@ -365,14 +365,13 @@ var grammarForms = []string{
 	"alter bucket <name> in <db> <body>",
 	"drop bucket <name>",
 	"drop bucket <name> in <db>",
-	"join <node-id>@<host:port>",
-	// A join without the key id the node printed is refused, so a text that says how to join quotes this form; conventions 17 predates --key-id.
-	"join <node-id>@<host:port> --key-id <key id>",
+	"join-token",
+	"join-token --witness",
 	"promote <node-id>",
 	"leave <node-id>",
 	"remove-node <node-id>",
-	"replace-node <node-id> --with <node-id>@<host:port> --key-id <key id>",
-	"replace-node <node-id> --with <node-id>@<host:port> --key-id <key id> --accept-loss",
+	"replace-node <node-id>",
+	"replace-node <node-id> --accept-loss",
 	"nodes",
 	"status",
 	"status seeding",
@@ -415,8 +414,6 @@ func compileForm(form string) *regexp.Regexp {
 		switch form[loc[0]:loc[1]] {
 		case "<body>", "<args>":
 			out.WriteString(`.*`)
-		case "<key id>":
-			out.WriteString(`<key id>`) // the grammar's own two-word placeholder, as the CLI writes it
 		default:
 			out.WriteString(`\S+`)
 		}

@@ -881,8 +881,11 @@ var transcribedDocuments = map[string][]wireMember{
 		{"bucket", "string", false, false, "", ""},
 		{"add", "array", false, true, "document", "adminFieldDoc"},
 		{"drop", "array", false, true, "string", ""},
+		{"indexes", "array", true, false, "document", "adminIndexDoc"},
+		{"drop_indexes", "array", true, false, "string", ""},
 		{"expire_field", "string", true, false, "", ""},
 		{"drop_expire", "bool", true, false, "", ""},
+		{"add_index", "array", true, false, "document", "adminFieldIndexDoc"},
 	},
 	"adminBucketReplyDoc": {
 		{"cmd", "string", false, false, "", ""},
@@ -891,11 +894,13 @@ var transcribedDocuments = map[string][]wireMember{
 		{"decl_version", "int64", false, false, "", ""},
 		{"schema_version_seen", "int64", false, false, "", ""},
 		{"fields", "array", false, true, "document", "adminReplyFieldDoc"},
+		{"indexes", "array", true, false, "document", "adminReplyIndexDoc"},
 		{"aggregates", "array", true, false, "document", "adminReplyAggregateDoc"},
 		{"expire_field", "string", true, false, "", ""},
 		{"expire_stores", "array", true, false, "document", "adminExpirePathDoc"},
 		{"expire_pending", "int64", true, false, "", ""},
 		{"expire_pending_more", "bool", true, false, "", ""},
+		{"global_indexes", "array", true, false, "string", ""},
 	},
 	"adminCatchUpDoc": {
 		{"pairs_behind", "int64", false, false, "", ""},
@@ -908,6 +913,7 @@ var transcribedDocuments = map[string][]wireMember{
 		{"database", "string", false, false, "", ""},
 		{"name", "string", false, false, "", ""},
 		{"fields", "array", false, true, "document", "adminFieldDoc"},
+		{"indexes", "array", true, false, "document", "adminIndexDoc"},
 		{"aggregates", "array", true, false, "document", "adminAggregateDoc"},
 		{"expire_field", "string", true, false, "", ""},
 		{"expire_paths", "array", true, false, "document", "adminExpirePathDoc"},
@@ -974,6 +980,7 @@ var transcribedDocuments = map[string][]wireMember{
 	"adminFieldDoc": {
 		{"name", "string", false, false, "", ""},
 		{"type", "string", false, false, "", ""},
+		{"index", "string", true, false, "", ""},
 		{"of", "string", true, false, "", ""},
 	},
 	"adminHostDoc": {
@@ -1184,7 +1191,29 @@ var transcribedDocuments = map[string][]wireMember{
 		{"id", "int32", false, false, "", ""},
 		{"name", "string", false, false, "", ""},
 		{"type", "string", false, false, "", ""},
+		{"index", "string", true, false, "", ""},
+		{"index_state", "string", true, false, "", ""},
+		{"index_built", "int32", true, false, "", ""},
+		{"index_failure", "string", true, false, "", ""},
 		{"of", "string", true, false, "", ""},
+	},
+	"adminIndexDoc": {
+		{"name", "string", false, false, "", ""},
+		{"components", "array", false, true, "document", "adminIndexComponentDoc"},
+	},
+	"adminIndexComponentDoc": {
+		{"field", "string", false, false, "", ""},
+		{"desc", "bool", true, false, "", ""},
+	},
+	"adminFieldIndexDoc": {
+		{"field", "string", false, false, "", ""},
+		{"unique", "bool", true, false, "", ""},
+	},
+	"adminReplyIndexDoc": {
+		{"id", "int32", false, false, "", ""},
+		{"name", "string", false, false, "", ""},
+		{"components", "array", false, true, "document", "adminIndexComponentDoc"},
+		{"state", "string", false, false, "", ""},
 	},
 	"adminSeedRowDoc": {
 		{"database", "string", false, false, "", ""},

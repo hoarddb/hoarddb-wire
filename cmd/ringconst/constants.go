@@ -339,6 +339,13 @@ func currentRingConstants(sourceDir string) (ringConstants, error) {
 			"durability": {
 				{"AdminDurabilityDurable", ringwire.AdminDurabilityDurable}, {"AdminDurabilityBuffered", ringwire.AdminDurabilityBuffered},
 			},
+			"index": {
+				{"AdminIndexIndexed", ringwire.AdminIndexIndexed}, {"AdminIndexUnique", ringwire.AdminIndexUnique},
+			},
+			"index_state": {
+				{"AdminIndexReady", ringwire.AdminIndexReady}, {"AdminIndexBuilding", ringwire.AdminIndexBuilding},
+				{"AdminIndexConflicted", ringwire.AdminIndexConflicted},
+			},
 			"serving": {
 				{"ServingOK", ringwire.ServingOK}, {"ServingNoQuorum", ringwire.ServingNoQuorum},
 				{"ServingLeaseLapsed", ringwire.ServingLeaseLapsed}, {"ServingEpochBehind", ringwire.ServingEpochBehind},

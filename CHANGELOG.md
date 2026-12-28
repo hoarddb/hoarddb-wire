@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **The refusal texts that said how to add or replace a node name `join-token` and `replace-node <node>`.** They are
+  the texts of `OWNER_DOWN`, `RF_UNSUPPORTED`, `CONFLICT` and `CLUSTER_MISMATCH`, in the words of a server at cluster
+  version 11, which refuses `join` and `--key-id`. The codes are unchanged. `v1.json` gains nine rows for the
+  join-token statements; this module does not encode `join_token` yet.
+
+### Added
+
+- **The index members of `RING_ADMIN`.** A reply that describes a bucket with an index was refused as not
+  canonical, so no driver could use the bucket. `RingAdminReplyField` gains `Index`, `IndexState`, `IndexBuilt`
+  and `IndexFailure`, and `RingAdminReply` gains `Indexes` and `GlobalIndexes`. `RingAdminField.Index`,
+  `RingAdminRequest.Indexes`, `AddIndex` and `DropIndexes` declare and drop indexes, with the server's checks and
+  words. The five `AdminIndex...` constants are the index and state words. `v1.json` gains four rows,
+  `ring-constants.json` and `ring-inputs.json` are regenerated, and `ringvec` takes `index`, `indexes`,
+  `add_index` and `drop_indexes`. The server takes them at cluster version 9.
+
 ## v0.8.0 (2026-12-26)
 
 This module is in beta: a release may change or remove API. What is new here needs a server at cluster version 9,
