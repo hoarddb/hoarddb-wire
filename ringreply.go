@@ -87,10 +87,14 @@ type RingReply struct {
 	Count *int64
 	// More is true when another page of a store list exists.
 	More bool
-	// Cursor is the store list resume point, at most MaxAfter bytes.
+	// Cursor is the resume point of a list: at most MaxAfter bytes, MaxSortCursor for a sorted page, or
+	// 5,147 for a page of a list by an ordered index, whose cursor holds the values of its last entry.
 	Cursor []byte
 	// Deduped is true when the answer came from the dedupe window.
 	Deduped bool
+	// Kinds are the bucket names of the Entries of a read of every bucket of a global index, one per
+	// entry in the same order; absent on every other reply.
+	Kinds []string
 	// Reason is why a write was not applied; "guard" today.
 	Reason string
 	// GuardField is the declared name of the first guarded field that differed.
@@ -123,6 +127,10 @@ type RingReply struct {
 	// Aggregate is the BSON document an aggregate read answers with: {sum}, {values: [{by, sum, n}]},
 	// {values: [{by, n}]} or {aggregates: [...]}. Absent on every other reply.
 	Aggregate []byte
+	// FilteredAfterIndex names, on a page of a list by an ordered index, the fields of the filter the
+	// index did not bound, which were applied to the documents the read found. Absent when the index
+	// bounded every term, and on every other reply.
+	FilteredAfterIndex []string
 }
 
 // RingAnswer is one operation's answer inside a RING_BATCH reply: exactly one of Reply, the
@@ -146,36 +154,38 @@ const (
 // EncodeRingReply marshals. Field order is the canonical byte layout. It is exported because
 // ReplyDocOf is: a server test sizes a reply by marshalling it.
 type RingReplyDoc struct {
-	WriteOutcome      string        `bson:"write_outcome,omitempty"`
-	CopiesConfirmed   *int32        `bson:"copies_confirmed,omitempty"`
-	ServedBy          string        `bson:"served_by,omitempty"`
-	Position          string        `bson:"position,omitempty"`
-	ID                bson.RawValue `bson:"id,omitempty"`
-	Found             *bool         `bson:"found,omitempty"`
-	Elements          [][]byte      `bson:"elements,omitempty"`
-	Keys              []string      `bson:"keys,omitempty"`
-	Priorities        []int64       `bson:"priorities,omitempty"`
-	Scores            []float64     `bson:"scores,omitempty"`
-	Scanned           *int32        `bson:"scanned,omitempty"`
-	Skipped           *int32        `bson:"skipped,omitempty"`
-	Entries           []byte        `bson:"entries,omitempty"`
-	Lease             []byte        `bson:"lease,omitempty"`
-	Count             *int64        `bson:"count,omitempty"`
-	More              bool          `bson:"more,omitempty"`
-	Cursor            []byte        `bson:"cursor,omitempty"`
-	Deduped           bool          `bson:"deduped,omitempty"`
-	Reason            string        `bson:"reason,omitempty"`
-	GuardField        string        `bson:"guard_field,omitempty"`
-	Document          []byte        `bson:"document,omitempty"`
-	DocumentTruncated bool          `bson:"document_truncated,omitempty"`
-	Epoch             *int64        `bson:"epoch,omitempty"`
-	StateSeq          *int64        `bson:"state_seq,omitempty"`
-	Outcome           string        `bson:"outcome,omitempty"`
-	Answers           []ringAnswer  `bson:"answers,omitempty"`
-	Expanded          [][]byte      `bson:"expanded,omitempty"`
-	ExpandFiltered    *int32        `bson:"expand_filtered,omitempty"`
-	Served            string        `bson:"served_from,omitempty"`
-	Aggregate         []byte        `bson:"aggregate,omitempty"`
+	WriteOutcome       string        `bson:"write_outcome,omitempty"`
+	CopiesConfirmed    *int32        `bson:"copies_confirmed,omitempty"`
+	ServedBy           string        `bson:"served_by,omitempty"`
+	Position           string        `bson:"position,omitempty"`
+	ID                 bson.RawValue `bson:"id,omitempty"`
+	Found              *bool         `bson:"found,omitempty"`
+	Elements           [][]byte      `bson:"elements,omitempty"`
+	Keys               []string      `bson:"keys,omitempty"`
+	Priorities         []int64       `bson:"priorities,omitempty"`
+	Scores             []float64     `bson:"scores,omitempty"`
+	Scanned            *int32        `bson:"scanned,omitempty"`
+	Skipped            *int32        `bson:"skipped,omitempty"`
+	Entries            []byte        `bson:"entries,omitempty"`
+	Lease              []byte        `bson:"lease,omitempty"`
+	Count              *int64        `bson:"count,omitempty"`
+	More               bool          `bson:"more,omitempty"`
+	Cursor             []byte        `bson:"cursor,omitempty"`
+	Deduped            bool          `bson:"deduped,omitempty"`
+	Kinds              []string      `bson:"kinds,omitempty"`
+	Reason             string        `bson:"reason,omitempty"`
+	GuardField         string        `bson:"guard_field,omitempty"`
+	Document           []byte        `bson:"document,omitempty"`
+	DocumentTruncated  bool          `bson:"document_truncated,omitempty"`
+	Epoch              *int64        `bson:"epoch,omitempty"`
+	StateSeq           *int64        `bson:"state_seq,omitempty"`
+	Outcome            string        `bson:"outcome,omitempty"`
+	Answers            []ringAnswer  `bson:"answers,omitempty"`
+	Expanded           [][]byte      `bson:"expanded,omitempty"`
+	ExpandFiltered     *int32        `bson:"expand_filtered,omitempty"`
+	Served             string        `bson:"served_from,omitempty"`
+	Aggregate          []byte        `bson:"aggregate,omitempty"`
+	FilteredAfterIndex []string      `bson:"filtered_after_index,omitempty"`
 }
 
 // ringAnswer is the wire form of a RingAnswer: the EncodeRingReply or EncodeRingError bytes,
@@ -272,12 +282,11 @@ func checkRingReply(reply RingReply) error {
 			return Refusal("entries are not a list page: %v", err)
 		}
 	}
-	if reply.Scanned != nil && reply.Skipped == nil {
-		if len(reply.Cursor) > MaxSortCursor {
-			return Refusal("cursor is %d bytes and a sorted list resume point is at most %d", len(reply.Cursor), MaxSortCursor)
-		}
-	} else if len(reply.Cursor) > MaxAfter {
-		return Refusal("cursor is %d bytes and a store list resume point is at most %d", len(reply.Cursor), MaxAfter)
+	if err := checkReplyCursor(reply); err != nil {
+		return err
+	}
+	if err := checkIndexPage(reply); err != nil {
+		return err
 	}
 	if reply.Epoch != nil && *reply.Epoch < 0 {
 		return Refusal("epoch is %d and an epoch counts from 0", *reply.Epoch)
@@ -287,6 +296,41 @@ func checkRingReply(reply RingReply) error {
 	}
 	if err := checkExpandedReply(reply); err != nil {
 		return err
+	}
+	return nil
+}
+
+// checkReplyCursor bounds the resume point of a page by the kind of list it continues. A store list sends
+// elements and never entries, so its cursor is not read as an ordered index's.
+func checkReplyCursor(reply RingReply) error {
+	switch {
+	case reply.Scanned != nil && reply.Skipped == nil:
+		if len(reply.Cursor) > MaxSortCursor {
+			return Refusal("cursor is %d bytes and a sorted list resume point is at most %d", len(reply.Cursor), MaxSortCursor)
+		}
+	case len(reply.Entries) > 0 && len(reply.Cursor) > 0 && reply.Cursor[0] == orderedCursorVersion:
+		if len(reply.Cursor) > maxOrderedCursor {
+			return Refusal("cursor is %d bytes and the resume point of a list by an ordered index is at most %d", len(reply.Cursor), maxOrderedCursor)
+		}
+	case len(reply.Cursor) > MaxAfter:
+		return Refusal("cursor is %d bytes and a store list resume point is at most %d", len(reply.Cursor), MaxAfter)
+	}
+	return nil
+}
+
+// checkIndexPage holds what only a page read from an index carries: the bucket of each entry, and the fields
+// filtered after the index.
+func checkIndexPage(reply RingReply) error {
+	if len(reply.Kinds) > 0 && (len(reply.Entries) == 0 || len(reply.Kinds) > MaxPageLimit) {
+		return Refusal("kinds has %d names on a reply with %d bytes of entries; send one bucket name per entry of a read of every kind of a global index, at most %d, or leave kinds out", len(reply.Kinds), len(reply.Entries), MaxPageLimit)
+	}
+	for position, kind := range reply.Kinds {
+		if len(kind) == 0 || len(kind) > MaxName {
+			return Refusal("kinds[%d] is %d bytes and a bucket name is 1 to %d", position, len(kind), MaxName)
+		}
+	}
+	if len(reply.FilteredAfterIndex) > 0 {
+		return CheckFieldNames("filtered_after_index", reply.FilteredAfterIndex)
 	}
 	return nil
 }
@@ -320,34 +364,36 @@ func checkExpandedReply(reply RingReply) error {
 // that cannot.
 func ReplyDocOf(reply RingReply) RingReplyDoc {
 	doc := RingReplyDoc{
-		WriteOutcome:      reply.WriteOutcome,
-		CopiesConfirmed:   reply.CopiesConfirmed,
-		ServedBy:          reply.ServedBy,
-		ID:                reply.ID,
-		Found:             reply.Found,
-		Elements:          reply.Elements,
-		Keys:              reply.Keys,
-		Priorities:        reply.Priorities,
-		Scores:            reply.Scores,
-		Scanned:           reply.Scanned,
-		Skipped:           reply.Skipped,
-		Entries:           reply.Entries,
-		Lease:             reply.Lease,
-		Count:             reply.Count,
-		More:              reply.More,
-		Cursor:            reply.Cursor,
-		Deduped:           reply.Deduped,
-		Reason:            reply.Reason,
-		GuardField:        reply.GuardField,
-		Document:          reply.Document,
-		DocumentTruncated: reply.DocumentTruncated,
-		Epoch:             reply.Epoch,
-		StateSeq:          reply.StateSeq,
-		Outcome:           reply.Outcome,
-		Expanded:          reply.Expanded,
-		ExpandFiltered:    reply.ExpandFiltered,
-		Served:            reply.Served,
-		Aggregate:         reply.Aggregate,
+		WriteOutcome:       reply.WriteOutcome,
+		CopiesConfirmed:    reply.CopiesConfirmed,
+		ServedBy:           reply.ServedBy,
+		ID:                 reply.ID,
+		Found:              reply.Found,
+		Elements:           reply.Elements,
+		Keys:               reply.Keys,
+		Priorities:         reply.Priorities,
+		Scores:             reply.Scores,
+		Scanned:            reply.Scanned,
+		Skipped:            reply.Skipped,
+		Entries:            reply.Entries,
+		Lease:              reply.Lease,
+		Count:              reply.Count,
+		More:               reply.More,
+		Cursor:             reply.Cursor,
+		Deduped:            reply.Deduped,
+		Kinds:              reply.Kinds,
+		Reason:             reply.Reason,
+		GuardField:         reply.GuardField,
+		Document:           reply.Document,
+		DocumentTruncated:  reply.DocumentTruncated,
+		Epoch:              reply.Epoch,
+		StateSeq:           reply.StateSeq,
+		Outcome:            reply.Outcome,
+		Expanded:           reply.Expanded,
+		ExpandFiltered:     reply.ExpandFiltered,
+		Served:             reply.Served,
+		Aggregate:          reply.Aggregate,
+		FilteredAfterIndex: reply.FilteredAfterIndex,
 	}
 	if reply.Position != nil {
 		doc.Position = reply.Position.String()
@@ -422,34 +468,36 @@ func decodeRingReplyStrict(raw []byte) (RingReply, error) {
 		return RingReply{}, Refusal("a ring reply is not a valid BSON document of its kind: %v", err)
 	}
 	reply := RingReply{
-		WriteOutcome:      doc.WriteOutcome,
-		CopiesConfirmed:   doc.CopiesConfirmed,
-		ServedBy:          doc.ServedBy,
-		ID:                doc.ID,
-		Found:             doc.Found,
-		Elements:          doc.Elements,
-		Keys:              doc.Keys,
-		Priorities:        doc.Priorities,
-		Scores:            doc.Scores,
-		Scanned:           doc.Scanned,
-		Skipped:           doc.Skipped,
-		Entries:           doc.Entries,
-		Lease:             doc.Lease,
-		Count:             doc.Count,
-		More:              doc.More,
-		Cursor:            doc.Cursor,
-		Deduped:           doc.Deduped,
-		Reason:            doc.Reason,
-		GuardField:        doc.GuardField,
-		Document:          doc.Document,
-		DocumentTruncated: doc.DocumentTruncated,
-		Epoch:             doc.Epoch,
-		StateSeq:          doc.StateSeq,
-		Outcome:           doc.Outcome,
-		Expanded:          doc.Expanded,
-		ExpandFiltered:    doc.ExpandFiltered,
-		Served:            doc.Served,
-		Aggregate:         doc.Aggregate,
+		WriteOutcome:       doc.WriteOutcome,
+		CopiesConfirmed:    doc.CopiesConfirmed,
+		ServedBy:           doc.ServedBy,
+		ID:                 doc.ID,
+		Found:              doc.Found,
+		Elements:           doc.Elements,
+		Keys:               doc.Keys,
+		Priorities:         doc.Priorities,
+		Scores:             doc.Scores,
+		Scanned:            doc.Scanned,
+		Skipped:            doc.Skipped,
+		Entries:            doc.Entries,
+		Lease:              doc.Lease,
+		Count:              doc.Count,
+		More:               doc.More,
+		Cursor:             doc.Cursor,
+		Deduped:            doc.Deduped,
+		Kinds:              doc.Kinds,
+		Reason:             doc.Reason,
+		GuardField:         doc.GuardField,
+		Document:           doc.Document,
+		DocumentTruncated:  doc.DocumentTruncated,
+		Epoch:              doc.Epoch,
+		StateSeq:           doc.StateSeq,
+		Outcome:            doc.Outcome,
+		Expanded:           doc.Expanded,
+		ExpandFiltered:     doc.ExpandFiltered,
+		Served:             doc.Served,
+		Aggregate:          doc.Aggregate,
+		FilteredAfterIndex: doc.FilteredAfterIndex,
 	}
 	for index, wire := range doc.Answers {
 		answer, err := decodeRingAnswer(wire)

@@ -41,6 +41,8 @@ const (
 	AdminIndexBuilding = "building"
 	// AdminIndexConflicted is an index whose build failed on the documents there are.
 	AdminIndexConflicted = "conflicted"
+	// AdminIndexDropping is a global index whose drop started and has not finished.
+	AdminIndexDropping = "dropping"
 )
 
 const (
@@ -273,4 +275,15 @@ func adminReplyIndexesOf(docs []adminReplyIndexDoc) ([]RingAdminReplyIndex, erro
 		indexes = append(indexes, RingAdminReplyIndex{ID: uint8(doc.ID), Name: doc.Name, Components: adminComponentsOf(doc.Components), State: doc.State})
 	}
 	return indexes, nil
+}
+
+// checkOrderedBuilt refuses a count of built slots outside 0 to all of them, and one on a reply that
+// describes no ordered index as building.
+func checkOrderedBuilt(reply RingAdminReply) error {
+	building := slices.ContainsFunc(reply.Indexes, func(index RingAdminReplyIndex) bool { return index.State == AdminIndexBuilding })
+	if reply.OrderedBuilt < 0 || reply.OrderedBuilt > Slots || (reply.OrderedBuilt != 0 && !building) {
+		return Refusal("a %s reply carries ordered_built %d, and it is 0 to %d and set only while an ordered index is building. Run the client and the node on the same release",
+			reply.Cmd, reply.OrderedBuilt, Slots)
+	}
+	return nil
 }

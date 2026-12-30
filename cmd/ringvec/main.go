@@ -156,6 +156,9 @@ type listForm struct {
 	Filter    json.RawMessage    `json:"filter"`
 	Fields    []string           `json:"fields"`
 	Sort      []map[string]int32 `json:"sort"`
+	By        string             `json:"by"`
+	Range     json.RawMessage    `json:"range"`
+	Reverse   bool               `json:"reverse"`
 	Limit     *int32             `json:"limit"`
 	CursorHex string             `json:"cursor_hex"`
 	Epoch     int64              `json:"epoch"`
@@ -170,6 +173,8 @@ type countForm struct {
 	Database string          `json:"database"`
 	Bucket   string          `json:"bucket"`
 	Filter   json.RawMessage `json:"filter"`
+	By       string          `json:"by"`
+	Range    json.RawMessage `json:"range"`
 }
 
 // adminForm is the data of one ringwire.RingAdminRequest.
@@ -187,6 +192,7 @@ type adminForm struct {
 	Indexes        []adminIndexForm    `json:"indexes"`
 	DropIndexes    []string            `json:"drop_indexes"`
 	AddIndex       []addIndexForm      `json:"add_index"`
+	Kinds          []indexKindForm     `json:"kinds"`
 	Add            []adminFieldForm    `json:"add"`
 	Drop           []string            `json:"drop"`
 	ExpireField    string              `json:"expire_field"`
@@ -209,6 +215,9 @@ type adminForm struct {
 	Witness        bool                `json:"witness"`
 	AcceptLoss     bool                `json:"accept_loss"`
 	KeyID          string              `json:"key_id"`
+	TTLSeconds     int64               `json:"ttl_seconds"`
+	List           bool                `json:"list"`
+	Revoke         string              `json:"revoke"`
 	User           *userForm           `json:"user"`
 }
 
@@ -267,6 +276,11 @@ type adminIndexForm struct {
 type indexComponentForm struct {
 	Field string `json:"field"`
 	Desc  bool   `json:"desc"`
+}
+
+type indexKindForm struct {
+	Bucket     string               `json:"bucket"`
+	Components []indexComponentForm `json:"components"`
 }
 
 type addIndexForm struct {
@@ -618,8 +632,13 @@ func (f listForm) ringList() (ringwire.RingListRequest, error) {
 	if f.Sort == nil {
 		sort = nil
 	}
+	bound, err := rangeOf("list.range", f.Range)
+	if err != nil {
+		return ringwire.RingListRequest{}, err
+	}
 	return ringwire.RingListRequest{
 		Database: f.Database, Bucket: f.Bucket, Filter: filter, Fields: f.Fields, Sort: sort,
+		By: f.By, Range: bound, Reverse: f.Reverse,
 		Limit: f.Limit, Cursor: cursor, Epoch: f.Epoch, Options: options,
 	}, nil
 }
@@ -629,7 +648,53 @@ func (f countForm) ringCount() (ringwire.RingCountRequest, error) {
 	if err != nil {
 		return ringwire.RingCountRequest{}, err
 	}
-	return ringwire.RingCountRequest{Database: f.Database, Bucket: f.Bucket, Filter: filter}, nil
+	bound, err := rangeOf("count.range", f.Range)
+	if err != nil {
+		return ringwire.RingCountRequest{}, err
+	}
+	return ringwire.RingCountRequest{Database: f.Database, Bucket: f.Bucket, Filter: filter, By: f.By, Range: bound}, nil
+}
+
+// rangeOf reads the range of a list or a count: one field with from, to or prefix. What the fields of a
+// RangeBound cannot hold is an error of the input; what they can and no server takes is the codec's to refuse.
+func rangeOf(member string, text json.RawMessage) (*ringwire.RangeBound, error) {
+	raw, err := documentOf(member, text)
+	if err != nil || raw == nil {
+		return nil, err
+	}
+	fields, err := bson.Raw(raw).Elements()
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", member, err)
+	}
+	if len(fields) != 1 {
+		return nil, fmt.Errorf("%s names %d fields and a range bounds one", member, len(fields))
+	}
+	bound := &ringwire.RangeBound{Field: fields[0].Key()}
+	document, isDocument := fields[0].Value().DocumentOK()
+	if !isDocument {
+		return nil, fmt.Errorf("%s.%s is not a document of from, to or prefix", member, bound.Field)
+	}
+	ends, err := document.Elements()
+	if err != nil {
+		return nil, fmt.Errorf("%s.%s: %w", member, bound.Field, err)
+	}
+	for _, end := range ends {
+		switch end.Key() {
+		case "from":
+			bound.From = end.Value()
+		case "to":
+			bound.To = end.Value()
+		case "prefix":
+			prefix, isString := end.Value().StringValueOK()
+			if !isString {
+				return nil, fmt.Errorf("%s.%s.prefix is not a string", member, bound.Field)
+			}
+			bound.Prefix = prefix
+		default:
+			return nil, fmt.Errorf("%s.%s has a member %q, and a range takes from, to and prefix", member, bound.Field, end.Key())
+		}
+	}
+	return bound, nil
 }
 
 func (f optionsForm) ringOptions() (ringwire.RingReadOptions, error) {
@@ -667,11 +732,11 @@ func (f adminForm) ringAdmin() (ringwire.RingAdminRequest, error) {
 	admin := ringwire.RingAdminRequest{
 		Cmd: f.Cmd, Database: f.Database, Name: f.Name, Bucket: f.Bucket, RF: f.RF, Storage: f.Storage, Durability: f.Durability, Encryption: f.Encryption,
 		Fields: adminFieldsOf(f.Fields), Aggregates: aggregateDeclsOf(f.Aggregates), Add: adminFieldsOf(f.Add), Drop: f.Drop,
-		Indexes: adminIndexesOf(f.Indexes), DropIndexes: f.DropIndexes, AddIndex: addIndexOf(f.AddIndex),
+		Indexes: adminIndexesOf(f.Indexes), DropIndexes: f.DropIndexes, AddIndex: addIndexOf(f.AddIndex), Kinds: indexKindsOf(f.Kinds),
 		ExpireField: f.ExpireField, ExpirePaths: f.ExpirePaths, DropExpire: f.DropExpire, Slot: f.Slot, Anyway: f.Anyway,
 		Confirm: f.Confirm, ExpectBucketID: f.ExpectBucketID, To: f.To, Limit: f.Limit, Cursor: cursor,
 		NodeID: f.NodeID, DataAddr: f.DataAddr, Witness: f.Witness, AcceptLoss: f.AcceptLoss, KeyID: f.KeyID, Databases: f.Databases,
-		ClusterReset: f.Reset, Cancel: f.Cancel,
+		ClusterReset: f.Reset, Cancel: f.Cancel, TTLSeconds: f.TTLSeconds, List: f.List, Revoke: f.Revoke,
 	}
 	if admin.Snapshot, err = hexOf("admin.snapshot_hex", f.SnapshotHex); err != nil {
 		return ringwire.RingAdminRequest{}, err
@@ -764,6 +829,18 @@ func adminIndexesOf(forms []adminIndexForm) []ringwire.RingAdminIndex {
 		indexes = append(indexes, index)
 	}
 	return indexes
+}
+
+func indexKindsOf(forms []indexKindForm) []ringwire.RingAdminIndexKind {
+	var kinds []ringwire.RingAdminIndexKind
+	for _, form := range forms {
+		kind := ringwire.RingAdminIndexKind{Bucket: form.Bucket}
+		for _, component := range form.Components {
+			kind.Components = append(kind.Components, ringwire.RingAdminIndexComponent(component))
+		}
+		kinds = append(kinds, kind)
+	}
+	return kinds
 }
 
 func addIndexOf(forms []addIndexForm) []ringwire.RingAdminFieldIndex {

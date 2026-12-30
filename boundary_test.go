@@ -208,8 +208,23 @@ func bdReply(reply RingReply) error {
 
 func bdList(req RingListRequest) error {
 	encoded, encodeErr := EncodeRingList(req)
-	built := bdMarshal(ringListDocOf(req))
+	doc, err := ringListDocOf(req)
+	if err != nil {
+		return fmt.Errorf("the list document of the test does not build: %w", err)
+	}
+	built := bdMarshal(doc)
 	_, decodeErr := DecodeRingList(built)
+	return bdSame(encoded, encodeErr, built, decodeErr)
+}
+
+func bdCount(req RingCountRequest) error {
+	encoded, encodeErr := EncodeRingCount(req)
+	doc, err := ringCountDocOf(req)
+	if err != nil {
+		return fmt.Errorf("the count document of the test does not build: %w", err)
+	}
+	built := bdMarshal(doc)
+	_, decodeErr := DecodeRingCount(built)
 	return bdSame(encoded, encodeErr, built, decodeErr)
 }
 
@@ -277,6 +292,18 @@ var bdRows = []bdRow{
 	}},
 	{name: "dump_keepalive: snapshot bytes", lowest: 16, highest: 16, below: true, try: func(n int) error {
 		_, err := EncodeRingAdmin(RingAdminRequest{Cmd: AdminDumpKeepalive, Snapshot: bdFill(n, 7)})
+		return err
+	}},
+	{name: "join_token: ttl_seconds", lowest: JoinTokenMinTTL, highest: JoinTokenMaxTTL, below: true, try: func(n int) error {
+		_, err := EncodeRingAdmin(RingAdminRequest{Cmd: AdminJoinToken, TTLSeconds: int64(n)})
+		return err
+	}},
+	{name: "join_token: revoke characters", lowest: 16, highest: 16, below: true, try: func(n int) error {
+		_, err := EncodeRingAdmin(RingAdminRequest{Cmd: AdminJoinToken, Revoke: strings.Repeat("a", n)})
+		return err
+	}},
+	{name: "join_token reply: result bytes", lowest: 1, highest: MaxTokenResult, below: true, try: func(n int) error {
+		_, err := EncodeRingAdminReply(RingAdminReply{Cmd: AdminJoinToken, Membership: &RingAdminMembership{Result: strings.Repeat("a", n)}})
 		return err
 	}},
 	// The frame: a prologue of 20 bytes, a header of 40.
@@ -675,10 +702,19 @@ var bdRows = []bdRow{
 	}},
 	{name: "count: database name bytes", lowest: 1, highest: 1021, below: true, try: func(n int) error {
 		req := RingCountRequest{Database: strings.Repeat("d", n), Bucket: "b"}
-		encoded, encodeErr := EncodeRingCount(req)
-		built := bdMarshal(ringCountDocOf(req))
-		_, decodeErr := DecodeRingCount(built)
-		return bdSame(encoded, encodeErr, built, decodeErr)
+		return bdCount(req)
+	}},
+	{name: "list: index name bytes", lowest: 0, highest: 1021, try: func(n int) error {
+		return bdList(RingListRequest{Database: "d", Bucket: "b", By: strings.Repeat("i", n)})
+	}},
+	{name: "list: cursor bytes of a list by an index", lowest: 0, highest: 5147, try: func(n int) error {
+		return bdList(RingListRequest{Database: "d", Bucket: "b", By: "i", Cursor: bdFill(n, 'c')})
+	}},
+	{name: "list: range field name bytes", lowest: 1, highest: 255, below: true, try: func(n int) error {
+		return bdList(RingListRequest{Database: "d", Bucket: "b", By: "i", Range: &RangeBound{Field: strings.Repeat("f", n), Prefix: "a"}})
+	}},
+	{name: "count: index name bytes", lowest: 0, highest: 1021, try: func(n int) error {
+		return bdCount(RingCountRequest{Database: "d", Bucket: "b", By: strings.Repeat("i", n)})
 	}},
 
 	// RING_ADMIN.

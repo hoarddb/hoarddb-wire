@@ -15,6 +15,7 @@
 package ringwire
 
 import (
+	"encoding/hex"
 	"net"
 	"slices"
 	"strconv"
@@ -37,24 +38,40 @@ const (
 	AdminRemoveNode = "remove_node"
 	// AdminReplaceNode puts a new machine in the place of a down or dead member.
 	AdminReplaceNode = "replace_node"
+	// AdminJoinToken makes, lists or cancels the join tokens a new node is started with.
+	AdminJoinToken = "join_token"
 )
 
 // MaxMemberResult bounds the result line of a membership reply, in bytes.
 const MaxMemberResult = 512
 
+// MaxTokenResult bounds the result of a join_token or a replace_node, in bytes: its lines together.
+const MaxTokenResult = 4096
+
+// The least and most seconds a join token lasts.
+const (
+	JoinTokenMinTTL = 60
+	JoinTokenMaxTTL = 24 * 60 * 60
+)
+
+// joinTokenIDBytes is the length of a join token's id, which is written as twice as many hex characters.
+const joinTokenIDBytes = 8
+
 func isMembershipCmd(cmd string) bool {
 	switch cmd {
-	case AdminJoin, AdminPromote, AdminLeave, AdminRemoveNode, AdminReplaceNode:
+	case AdminJoin, AdminPromote, AdminLeave, AdminRemoveNode, AdminReplaceNode, AdminJoinToken:
 		return true
 	}
 	return false
 }
 
-// RingAdminMembership is the reply of the five membership commands.
+// RingAdminMembership is the reply of the membership commands.
 type RingAdminMembership struct {
 	// Epoch and StateSeq are the committed position of the change, both 0 or more.
 	Epoch, StateSeq int64
-	// Result is one line, 1 to 512 bytes of UTF-8 with no control character, saying what was committed.
+	// Result says what was committed, in UTF-8 with no control character: one line of 1 to 512 bytes, or for
+	// join_token and replace_node one or more lines separated by \n, 4096 bytes together. The result of a new
+	// token holds its secret, so it is never logged.
 	Result string
 }
 
@@ -77,10 +94,18 @@ type adminMemberLeaveDoc struct {
 	Cancel bool   `bson:"cancel,omitempty"`
 }
 
+type adminJoinTokenDoc struct {
+	Cmd        string `bson:"cmd"`
+	Witness    bool   `bson:"witness,omitempty"`
+	TTLSeconds int64  `bson:"ttl_seconds,omitempty"`
+	List       bool   `bson:"list,omitempty"`
+	Revoke     string `bson:"revoke,omitempty"`
+}
+
 type adminMemberReplaceDoc struct {
 	Cmd        string `bson:"cmd"`
 	NodeID     string `bson:"node_id"`
-	DataAddr   string `bson:"data_addr"`
+	DataAddr   string `bson:"data_addr,omitempty"`
 	AcceptLoss bool   `bson:"accept_loss,omitempty"`
 	KeyID      string `bson:"key_id,omitempty"`
 }
@@ -134,16 +159,24 @@ func checkMemberAddr(cmd, addr string) error {
 	return nil
 }
 
-// checkMembershipRequest checks the members of the five membership requests.
+// checkMembershipRequest checks the members of the membership requests.
 func checkMembershipRequest(req RingAdminRequest) error {
 	if err := adminStray(req, ""); err != nil {
 		return err
+	}
+	if req.Cmd == AdminJoinToken {
+		return checkJoinTokenRequest(req)
+	}
+	if req.TTLSeconds != 0 || req.List || req.Revoke != "" {
+		return Refusal("%s takes no ttl_seconds, list or revoke, which only join_token takes. Remove them", req.Cmd)
 	}
 	if err := checkMemberText(req.Cmd, "node_id", req.NodeID); err != nil {
 		return err
 	}
 	takesAddr := req.Cmd == AdminJoin || req.Cmd == AdminReplaceNode
 	switch {
+	// A replace_node with neither an address nor a key id asks for a token bound to the member.
+	case req.Cmd == AdminReplaceNode && req.DataAddr == "" && req.KeyID == "":
 	case takesAddr:
 		if err := checkMemberAddr(req.Cmd, req.DataAddr); err != nil {
 			return err
@@ -166,12 +199,35 @@ func checkMembershipRequest(req RingAdminRequest) error {
 	return nil
 }
 
+// checkJoinTokenRequest checks join_token: a new token (witness and ttl_seconds), list, or revoke.
+func checkJoinTokenRequest(req RingAdminRequest) error {
+	if req.NodeID != "" || req.DataAddr != "" || req.KeyID != "" || req.AcceptLoss || req.Cancel {
+		return Refusal("join_token takes only witness, ttl_seconds, list, revoke and cmd. Remove the other members")
+	}
+	makes := req.Witness || req.TTLSeconds != 0
+	if (req.List && (makes || req.Revoke != "")) || (req.Revoke != "" && makes) {
+		return Refusal("join_token does one thing at a time: a new token (witness, ttl_seconds), list, or revoke. Send one of them")
+	}
+	if req.TTLSeconds != 0 && (req.TTLSeconds < JoinTokenMinTTL || req.TTLSeconds > JoinTokenMaxTTL) {
+		return Refusal("join_token ttl_seconds is %d and a join token lasts 1 minute to 24 hours (%d to %d seconds). Send a number of seconds in that range, or leave ttl_seconds out for the default of 1 hour",
+			req.TTLSeconds, JoinTokenMinTTL, JoinTokenMaxTTL)
+	}
+	if req.Revoke != "" {
+		if id, err := hex.DecodeString(req.Revoke); err != nil || len(id) != joinTokenIDBytes {
+			return Refusal("join_token: revoke is %d bytes and not a join token id, which is %d hex characters. Send an id that join_token with list shows", len(req.Revoke), 2*joinTokenIDBytes)
+		}
+	}
+	return nil
+}
+
 func membershipDocOf(req RingAdminRequest) any {
 	switch req.Cmd {
 	case AdminJoin:
 		return adminMemberJoinDoc{Cmd: req.Cmd, NodeID: req.NodeID, DataAddr: req.DataAddr, Witness: req.Witness, KeyID: req.KeyID}
 	case AdminReplaceNode:
 		return adminMemberReplaceDoc{Cmd: req.Cmd, NodeID: req.NodeID, DataAddr: req.DataAddr, AcceptLoss: req.AcceptLoss, KeyID: req.KeyID}
+	case AdminJoinToken:
+		return adminJoinTokenDoc{Cmd: req.Cmd, Witness: req.Witness, TTLSeconds: req.TTLSeconds, List: req.List, Revoke: req.Revoke}
 	case AdminLeave:
 		return adminMemberLeaveDoc{Cmd: req.Cmd, NodeID: req.NodeID, Cancel: req.Cancel}
 	case AdminRemoveNode:
@@ -187,6 +243,7 @@ var membershipMembers = map[string][]string{
 	AdminLeave:       {"node_id", "cancel"},
 	AdminRemoveNode:  {"node_id", "accept_loss"},
 	AdminReplaceNode: {"node_id", "data_addr", "accept_loss", "key_id"},
+	AdminJoinToken:   {"witness", "ttl_seconds", "list", "revoke"},
 }
 
 func unpackMembershipRequest(cmd string, raw []byte) (RingAdminRequest, error) {
@@ -218,6 +275,12 @@ func unpackMembershipRequest(cmd string, raw []byte) (RingAdminRequest, error) {
 			return bad(err)
 		}
 		return RingAdminRequest{Cmd: cmd, NodeID: doc.NodeID, DataAddr: doc.DataAddr, AcceptLoss: doc.AcceptLoss, KeyID: doc.KeyID}, nil
+	case AdminJoinToken:
+		var doc adminJoinTokenDoc
+		if err := bson.Unmarshal(raw, &doc); err != nil {
+			return bad(err)
+		}
+		return RingAdminRequest{Cmd: cmd, Witness: doc.Witness, TTLSeconds: doc.TTLSeconds, List: doc.List, Revoke: doc.Revoke}, nil
 	case AdminRemoveNode:
 		var doc adminMemberRemoveDoc
 		if err := bson.Unmarshal(raw, &doc); err != nil {
@@ -247,11 +310,26 @@ func checkMembershipReply(reply RingAdminReply, zeroRest bool) error {
 	if membership.Epoch < 0 || membership.StateSeq < 0 {
 		return Refusal("epoch is %d and state_seq %d, each 0 or more", membership.Epoch, membership.StateSeq)
 	}
+	if reply.Cmd == AdminJoinToken || reply.Cmd == AdminReplaceNode {
+		return checkTokenResult(membership.Result)
+	}
 	if len(membership.Result) == 0 || len(membership.Result) > MaxMemberResult {
 		return Refusal("a result line is %d bytes and must be 1 to %d", len(membership.Result), MaxMemberResult)
 	}
 	if !utf8.ValidString(membership.Result) || strings.IndexFunc(membership.Result, unicode.IsControl) >= 0 {
 		return Refusal("a result line is one line of printable UTF-8")
+	}
+	return nil
+}
+
+// checkTokenResult checks the result of a command that can answer a token: lines, not one line.
+func checkTokenResult(result string) error {
+	if len(result) == 0 || len(result) > MaxTokenResult {
+		return Refusal("a result is %d bytes and must be 1 to %d", len(result), MaxTokenResult)
+	}
+	notPrintable := func(r rune) bool { return r != '\n' && unicode.IsControl(r) }
+	if !utf8.ValidString(result) || strings.IndexFunc(result, notPrintable) >= 0 {
+		return Refusal("a result is lines of printable UTF-8")
 	}
 	return nil
 }

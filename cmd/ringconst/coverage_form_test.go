@@ -396,6 +396,12 @@ func TestEveryRingDetailShapeHasAVector(t *testing.T) {
 	}
 }
 
+// replyMembersAwaitingARow are the reply members no row of v1.json carries yet. The row of a list by an
+// ordered index with a filter the index does not hold is one of the rows slice N2 of
+// bucket-indexes-next-slices-build.md names; it goes in with the handbook's row counts, and takes the
+// member out of here. Until then the module's TestAReplyCarriesTheFieldsFilteredAfterTheIndex holds it.
+var replyMembersAwaitingARow = map[string]bool{"filtered_after_index": true}
+
 // TestEveryRingReplyMemberHasAnAcceptedRow is design section 2's fourth rule: every member of
 // RingReplyDoc, and every member of the ringAnswer document an answers entry is, appears in a
 // reply a driver accepts. A member no row carries is a member the driver's decoder is written
@@ -456,6 +462,12 @@ func TestEveryRingReplyMemberHasAnAcceptedRow(t *testing.T) {
 	}
 	const advice = "add an accepted reply that carries it to cmd/gen-testvectors and run 'make vectors'"
 	for _, member := range replyDoc.Members {
+		if replyMembersAwaitingARow[member.Name] {
+			if topLevel[member.Name] {
+				t.Errorf("an accepted ring reply carries %q now: remove it from replyMembersAwaitingARow", member.Name)
+			}
+			continue
+		}
 		if !topLevel[member.Name] {
 			t.Errorf("no accepted ring reply carries %q, a member of RingReplyDoc: %s", member.Name, advice)
 		}

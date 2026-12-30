@@ -190,6 +190,14 @@ const (
 	CondValueUnreadable
 	// CondValueNewerBuild is VALUE_UNREADABLE for a stored value a newer build wrote.
 	CondValueNewerBuild
+	// CondFilterOperator is INVALID_ARGUMENT when a filter holds an operator ($gt, $in, $or): a filter
+	// is a set of equalities, so it would match nothing. <operator> names the operator and its field.
+	CondFilterOperator
+	// CondFilterType is FIELD_TYPE when a filter gives a value no document can hold in the field.
+	CondFilterType
+	// CondFieldIsID is FIELD_TYPE when a request names _id, which no bucket declares: the document
+	// id is _id_, and an alter that adds _id would add a useless field.
+	CondFieldIsID
 )
 
 // Kind says what a text's fix is, so the grammar check knows what to hold it
@@ -253,6 +261,7 @@ var refusalTexts = map[Code]map[Condition]conditionText{
 		CondSortCursor:           {KindAPI, `cursor does not continue this sorted list of <db>.<bucket>: <reason>, so it cannot say where the last page ended. Start again without it: 'db.<bucket>.list({sort: <sort>, limit: 100})'`},
 		CondSortLimitAboveMax:    {KindAPI, `limit <n> is above the <max> documents one page of a sorted list holds: each node keeps the page in memory while it reads the bucket. Run 'db.<bucket>.list({sort: <sort>, limit: <max>})' and continue with the cursor it prints`},
 		CondSortWithExpand:       {KindAPI, `sort and expand are not taken in one list in this release. Nothing was read. Run 'db.<bucket>.list({sort: <sort>, limit: 100})', then read the documents it points at by id`},
+		CondFilterOperator:       {KindAPI, `the filter uses <operator>, and a filter takes equality only: each field with the one value it must hold. Nothing was read. Run 'db.<bucket>.list({filter: {<field>: <value>}, limit: 100})' for one value, or 'db.<bucket>.list({limit: 100})' and compare the values in your program`},
 		CondReadPreference:       {KindCLI, `read_preference is not an option: a read is answered by a node that can see a majority of voters, and the setting that would let any node answer is fixed off in this release. Read from a node that can see a majority of voters ('nodes' shows which are up)`},
 		CondExpandTooMany:        {KindAPI, `expand names <n> fields and a call takes at most 8. Run the list with fewer fields in expand, or run it twice`},
 		CondExpandDepth:          {KindAPI, `expand goes one level: "<bucket>" is itself expanded here. Nothing was read. Remove the inner expand, and read the next level with its own list`},
@@ -305,6 +314,8 @@ var refusalTexts = map[Code]map[Condition]conditionText{
 		CondFieldNotDeclared:            {KindCLI, `field "<field>" is not declared in <db>.<bucket>, and a bucket stores only declared fields (declared: <declared>). Run 'alter bucket <bucket> { add <field> <type> }' to declare it, or correct the field name`},
 		CondFieldNotDeclaredUnnamed:     {KindNone, `field id <field> is not declared in <db>.<bucket>, which stores only declared fields (declared: <declared>). The field may have been retired, or the write may name an id no declaration ever had. Check the bucket's declared fields with describe bucket, and send the write again naming one of them`},
 		CondFieldIsStore:                {KindCLI, `field "<field>" in <db>.<bucket> is a store, not a scalar field, so this operation cannot use it as one (scalar fields: <declared>). Nothing was changed. Run 'db.<bucket>["<id>"].<field>.<verb>()' <storetask>, or name one of the scalar fields`},
+		CondFilterType:                  {KindAPI, `field "<field>" in <db>.<bucket> is declared <type> and the filter gives <kind>, so no document can match. Nothing was read. Send <field> as <type>: run 'db.<bucket>.list({filter: {<field>: <value>}, limit: 100})'`},
+		CondFieldIsID:                   {KindAPI, `field "_id" is not declared in <db>.<bucket>: the document id is _id_, with an underscore on both sides. Nothing was done. Run 'db.<bucket>["<id>"].get()' to read one document by its id, or write _id_ where this request says _id`},
 		CondSortType:                    {KindAPI, `field "<field>" in <db>.<bucket> is declared <type>, and a <type> has no order a sort can use (types with an order: null, bool, int32, int, double, number, datetime, string, binary, uuid, objectid, any). Nothing was read. Sort by another field, for example 'db.<bucket>.list({sort: [{_id_: 1}], limit: 100})', or run 'db.<bucket>.list({limit: 100})' and sort the pages in your program`},
 		CondSortValue:                   {KindAPI, `document "<id>" in <db>.<bucket> holds <kind> in "<field>", which has no order a sort can use, so the list cannot be sorted by "<field>". Nothing was returned. Run 'db.<bucket>["<id>"].get()' to see the value, then sort by another field, or store "<field>" as a value with an order (a decimal as an int of cents or a double; never NaN or an infinity)`},
 		CondFieldNotDeclaredUnnamedRead: {KindNone, `field id <field> is not declared in <db>.<bucket>, which stores only declared fields (declared: <declared>). The field may have been retired, or the request may name an id no declaration ever had. Check the bucket's declared fields with describe bucket, and send the request again naming one of them`},

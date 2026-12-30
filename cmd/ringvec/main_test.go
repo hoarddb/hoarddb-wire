@@ -323,6 +323,13 @@ var inputRows = []inputRow{
 		oracle: oracleRow{file: "vectors", row: "ring admin: drop a database"},
 	},
 	{
+		name: "admin/create-global-index",
+		input: `{"opcode":221,"admin":{"cmd":"create_global_index","database":"social","name":"FollowersOf","kinds":[
+			{"bucket":"Follow","components":[{"field":"To"},{"field":"At","desc":true}]},
+			{"bucket":"Like","components":[{"field":"Target"},{"field":"At","desc":true}]}]}}`,
+		oracle: oracleRow{file: "vectors", row: "ring admin: create a global index"},
+	},
+	{
 		name: "admin/create-user",
 		input: `{"opcode":221,"admin":{"cmd":"create_user","user":{"name":"ada","expect_drop_seq":3,
 			"credential":{"algo":"scram-argon2id","salt_hex":"01010101010101010101010101010101",
@@ -463,6 +470,31 @@ var inputRows = []inputRow{
 		input: `{"opcode":221,"admin":{"cmd":"replace_node","node_id":"node-b",
 			"data_addr":"node-b.example:4433","accept_loss":true}}`,
 		oracle: oracleRow{file: "vectors", row: "ring admin: replace_node accepting the loss"},
+	},
+	{
+		name:   "admin/join-token",
+		input:  `{"opcode":221,"admin":{"cmd":"join_token"}}`,
+		oracle: oracleRow{file: "vectors", row: "ring admin: join_token"},
+	},
+	{
+		name:   "admin/join-token-witness",
+		input:  `{"opcode":221,"admin":{"cmd":"join_token","witness":true,"ttl_seconds":1800}}`,
+		oracle: oracleRow{file: "vectors", row: "ring admin: join_token for a witness"},
+	},
+	{
+		name:   "admin/join-token-list",
+		input:  `{"opcode":221,"admin":{"cmd":"join_token","list":true}}`,
+		oracle: oracleRow{file: "vectors", row: "ring admin: list the join tokens"},
+	},
+	{
+		name:   "admin/join-token-revoke",
+		input:  `{"opcode":221,"admin":{"cmd":"join_token","revoke":"3b1f0c9e2d7a6b5c"}}`,
+		oracle: oracleRow{file: "vectors", row: "ring admin: revoke a join token"},
+	},
+	{
+		name:   "admin/replace-node-by-token",
+		input:  `{"opcode":221,"admin":{"cmd":"replace_node","node_id":"node-b"}}`,
+		oracle: oracleRow{file: "vectors", row: "ring admin: replace_node for a join token"},
 	},
 	{
 		name:   "admin/seeding-status",
@@ -620,6 +652,7 @@ var adminCommandRows = map[string]string{
 	"alter_database":        "admin/alter-database",
 	"sync_database":         "admin/sync-database",
 	"drop_database":         "admin/drop-database",
+	"create_global_index":   "admin/create-global-index",
 	"create_user":           "admin/create-user",
 	"alter_user":            "admin/alter-user-password",
 	"drop_user":             "admin/drop-user",
@@ -632,6 +665,7 @@ var adminCommandRows = map[string]string{
 	"leave":                 "admin/leave",
 	"remove_node":           "admin/remove-node",
 	"replace_node":          "admin/replace-node",
+	"join_token":            "admin/join-token",
 	"seeding_status":        "admin/seeding-status-every-member",
 	"seeding_retry":         "admin/seeding-retry",
 	"seeding_forget":        "admin/seeding-forget-anyway",
@@ -764,12 +798,11 @@ func TestRingvecDecodesEveryReplyRow(t *testing.T) {
 }
 
 // replyRowsAwaitingCodec are the rows whose reply carries a member this module's codec does not know
-// yet: the index word of a write to an indexed bucket and the kinds of a read by a global index. A
+// yet: the index word of a write to an indexed bucket. A
 // listed row the tool reads whole is an error, so the change that adds the codec takes it out of here.
 var replyRowsAwaitingCodec = map[string]bool{
 	"ring keyed: insert into an indexed bucket, index applied": true,
 	"ring keyed: insert into an indexed bucket, index pending": true,
-	"ring list: every bucket of a global index":                true,
 }
 
 // replyBodyVector reports whether a vector's name is one whose response body

@@ -45,6 +45,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/hoarddb/hoarddb-bson/bson"
 	ringwire "github.com/hoarddb/hoarddb-wire"
 )
 
@@ -77,20 +78,11 @@ const (
 // a gap cannot land and leave its rows held; a row that does not decode and is not listed is an error
 // too, so a new server command cannot slip in unnoticed.
 var ringRowsAwaitingCodec = map[string]string{
-	"ring list: by a global index":                                          "global-index",
-	"ring list: by a global index, a range, in reverse, one page":           "global-index",
-	"ring list: every bucket of a global index":                             "global-index",
-	"ring count: by a global index":                                         "global-index",
-	"ring admin: create a global index":                                     "global-index",
 	"ring admin: describe a global index":                                   "global-index",
 	"ring admin: show the global indexes of a database":                     "global-index",
+	"ring admin: check a global index":                                      "global-index",
 	"ring admin: drop a global index":                                       "global-index",
 	"ring admin refused: a drop global index whose confirm is another name": "global-index",
-	"ring admin: join_token":                                                "join-token",
-	"ring admin: join_token for a witness":                                  "join-token",
-	"ring admin: list the join tokens":                                      "join-token",
-	"ring admin: revoke a join token":                                       "join-token",
-	"ring admin: replace_node for a join token":                             "join-token",
 }
 
 // ringInputsFile is ring-inputs.json.
@@ -349,6 +341,16 @@ var ringIntentCases = []ringInputCase{
 		row: "ring admin refused: a replace_node that is a witness",
 		input: ringInput{Opcode: ringwire.OpRingAdmin, Admin: &ringwire.RingAdminRequest{
 			Cmd: ringwire.AdminReplaceNode, NodeID: "node-b", DataAddr: "node-b.example:4433", Witness: true}},
+	},
+	{
+		row: "ring admin refused: a join_token that lasts a week",
+		input: ringInput{Opcode: ringwire.OpRingAdmin, Admin: &ringwire.RingAdminRequest{
+			Cmd: ringwire.AdminJoinToken, TTLSeconds: 604800}},
+	},
+	{
+		row: "ring admin refused: a join_token that both lists and revokes",
+		input: ringInput{Opcode: ringwire.OpRingAdmin, Admin: &ringwire.RingAdminRequest{
+			Cmd: ringwire.AdminJoinToken, List: true, Revoke: "3b1f0c9e2d7a6b5c"}},
 	},
 	{
 		row: "ring get-many refused: expand on a key",
@@ -686,6 +688,10 @@ func ringListJSON(list ringwire.RingListRequest) (ringJSONObject, error) {
 		}
 		object = object.member("sort", sort)
 	}
+	if object, err = byJSON(object, list.By, list.Range); err != nil {
+		return ringJSONObject{}, fmt.Errorf("the range of %s.%s: %w", list.Database, list.Bucket, err)
+	}
+	object = object.memberWhen(list.Reverse, "reverse", true)
 	object = object.memberWhen(list.Limit != nil, "limit", list.Limit)
 	object = object.hexMember("cursor_hex", list.Cursor)
 	object = object.memberWhen(list.Epoch != 0, "epoch", list.Epoch)
@@ -710,7 +716,37 @@ func ringCountJSON(count ringwire.RingCountRequest) (ringJSONObject, error) {
 	if err != nil {
 		return ringJSONObject{}, fmt.Errorf("the filter of %s.%s: %w", count.Database, count.Bucket, err)
 	}
-	return object.memberWhen(filter != nil, "filter", filter), nil
+	if object, err = byJSON(object.memberWhen(filter != nil, "filter", filter), count.By, count.Range); err != nil {
+		return ringJSONObject{}, fmt.Errorf("the range of %s.%s: %w", count.Database, count.Bucket, err)
+	}
+	return object, nil
+}
+
+// byJSON adds the index a list or a count reads and its range, as the request's document carries them.
+func byJSON(object ringJSONObject, by string, bound *ringwire.RangeBound) (ringJSONObject, error) {
+	object = object.memberWhen(by != "", "by", by)
+	if bound == nil {
+		return object, nil
+	}
+	ends := bson.D{}
+	if !bound.From.IsZero() {
+		ends = append(ends, bson.E{Key: "from", Value: bound.From})
+	}
+	if !bound.To.IsZero() {
+		ends = append(ends, bson.E{Key: "to", Value: bound.To})
+	}
+	if bound.Prefix != "" {
+		ends = append(ends, bson.E{Key: "prefix", Value: bound.Prefix})
+	}
+	raw, err := bson.Marshal(bson.D{{Key: bound.Field, Value: ends}})
+	if err != nil {
+		return ringJSONObject{}, err
+	}
+	document, err := documentJSON(raw)
+	if err != nil {
+		return ringJSONObject{}, err
+	}
+	return object.member("range", document), nil
 }
 
 // ringReadJSON is one RING_KEYED read or RING_GET_MANY key.
@@ -924,6 +960,13 @@ func ringAdminJSON(admin ringwire.RingAdminRequest) ringJSONObject {
 		}
 		object = object.member("add_index", asked)
 	}
+	if admin.Kinds != nil {
+		kinds := make([]ringJSONObject, len(admin.Kinds))
+		for position, kind := range admin.Kinds {
+			kinds[position] = ringJSONObject{}.member("bucket", kind.Bucket).member("components", ringIndexComponentsJSON(kind.Components))
+		}
+		object = object.member("kinds", kinds)
+	}
 	object = object.memberWhen(admin.ExpireField != "", "expire_field", admin.ExpireField)
 	object = object.memberWhen(admin.ExpirePaths != nil, "expire_paths", admin.ExpirePaths)
 	object = object.memberWhen(admin.DropExpire, "drop_expire", true)
@@ -963,6 +1006,9 @@ func ringAdminJSON(admin ringwire.RingAdminRequest) ringJSONObject {
 	object = object.memberWhen(admin.AcceptLoss, "accept_loss", true)
 	object = object.memberWhen(admin.KeyID != "", "key_id", admin.KeyID)
 	object = object.memberWhen(admin.Cancel, "cancel", true)
+	object = object.memberWhen(admin.TTLSeconds != 0, "ttl_seconds", admin.TTLSeconds)
+	object = object.memberWhen(admin.List, "list", true)
+	object = object.memberWhen(admin.Revoke != "", "revoke", admin.Revoke)
 	if admin.User != nil {
 		object = object.member("user", ringUserJSON(*admin.User))
 	}
@@ -1008,11 +1054,16 @@ func ringAdminFieldsJSON(fields []ringwire.RingAdminField) []ringJSONObject {
 func ringAdminIndexesJSON(indexes []ringwire.RingAdminIndex) []ringJSONObject {
 	rendered := make([]ringJSONObject, len(indexes))
 	for position, index := range indexes {
-		components := make([]ringJSONObject, len(index.Components))
-		for place, component := range index.Components {
-			components[place] = ringJSONObject{}.member("field", component.Field).memberWhen(component.Desc, "desc", true)
-		}
-		rendered[position] = ringJSONObject{}.member("name", index.Name).member("components", components)
+		rendered[position] = ringJSONObject{}.member("name", index.Name).member("components", ringIndexComponentsJSON(index.Components))
+	}
+	return rendered
+}
+
+// ringIndexComponentsJSON is the fields of an ordered index or of one kind of a global index.
+func ringIndexComponentsJSON(components []ringwire.RingAdminIndexComponent) []ringJSONObject {
+	rendered := make([]ringJSONObject, len(components))
+	for place, component := range components {
+		rendered[place] = ringJSONObject{}.member("field", component.Field).memberWhen(component.Desc, "desc", true)
 	}
 	return rendered
 }

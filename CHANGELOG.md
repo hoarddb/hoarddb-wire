@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+## v0.10.0 (2026-12-30)
+
+### Added
+
+- **`join_token`, and a `replace_node` that names no address.** `AdminJoinToken`, `RingAdminRequest.TTLSeconds`, `List`
+  and `Revoke` make, list and cancel join tokens, and `replace_node` with only a node id makes a token bound to that
+  member. The result of both is one or more lines of at most `MaxTokenResult` (4,096) bytes; a new token's result holds its
+  secret, so never log it. `ring-constants.json` and `ring-inputs.json` are regenerated, and `ringvec` takes
+  `ttl_seconds`, `list` and `revoke`. The server takes them at cluster version 11.
+- **`create_global_index`:** `AdminCreateGlobalIndex`, `RingAdminRequest.Kinds`, `RingAdminReply.GlobalIndex` and the
+  state word `AdminIndexDropping`. `ring-constants.json` and `ring-inputs.json` are regenerated, and `ringvec` takes
+  `kinds`. The other global-index commands are not encoded yet.
+- **The members of a list and a count by an index.** `RingListRequest` gains `By`, `Range` and `Reverse`,
+  `RingCountRequest` gains `By` and `Range`, and `RangeBound` is the bound, with the server's checks and words. `RingReply`
+  gains `FilteredAfterIndex` and `Kinds`, `RingAdminReply` gains `OrderedBuilt`, and a page of a list by an ordered index
+  carries a cursor of up to 5,147 bytes. `ring-constants.json` and `ring-inputs.json` are regenerated, and `ringvec`
+  takes `by`, `range` and `reverse`. No byte of the wire changes: the server has sent and taken them since cluster version 9.
+
 ## v0.9.0 (2026-12-28)
 
 ### Changed

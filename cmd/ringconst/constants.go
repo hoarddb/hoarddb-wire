@@ -267,6 +267,8 @@ func currentRingConstants(sourceDir string) (ringConstants, error) {
 			{"CredentialSaltLen", ringwire.CredentialSaltLen},
 			{"DefaultPageLimit", ringwire.DefaultPageLimit},
 			{"HeaderLen", ringwire.HeaderLen},
+			{"JoinTokenMaxTTL", ringwire.JoinTokenMaxTTL},
+			{"JoinTokenMinTTL", ringwire.JoinTokenMinTTL},
 			{"MaxAdminRefusedPeers", ringwire.MaxAdminRefusedPeers},
 			{"MaxAfter", ringwire.MaxAfter},
 			{"MaxAggregateFilterBytes", ringwire.MaxAggregateFilterBytes},
@@ -297,6 +299,7 @@ func currentRingConstants(sourceDir string) (ringConstants, error) {
 			{"MaxVectorDimensions", ringwire.MaxVectorDimensions},
 			{"MaxUserGrants", ringwire.MaxUserGrants},
 			{"MaxUserResult", ringwire.MaxUserResult},
+			{"MaxTokenResult", ringwire.MaxTokenResult},
 			{"MaxUsers", ringwire.MaxUsers},
 			{"MaxVerbArgBytes", ringwire.MaxVerbArgBytes},
 			{"MaxVerbKeyBytes", ringwire.MaxVerbKeyBytes},
@@ -318,10 +321,11 @@ func currentRingConstants(sourceDir string) (ringConstants, error) {
 				{"AdminDescribeNode", ringwire.AdminDescribeNode}, {"AdminAlterDatabase", ringwire.AdminAlterDatabase},
 				{"AdminSyncDatabase", ringwire.AdminSyncDatabase}, {"AdminDropDatabase", ringwire.AdminDropDatabase},
 				{"AdminDumpOpen", ringwire.AdminDumpOpen}, {"AdminDumpKeepalive", ringwire.AdminDumpKeepalive},
-				{"AdminDumpClose", ringwire.AdminDumpClose},
+				{"AdminDumpClose", ringwire.AdminDumpClose}, {"AdminCreateGlobalIndex", ringwire.AdminCreateGlobalIndex},
 				{"AdminJoin", ringwire.AdminJoin},
 				{"AdminPromote", ringwire.AdminPromote}, {"AdminLeave", ringwire.AdminLeave},
 				{"AdminRemoveNode", ringwire.AdminRemoveNode}, {"AdminReplaceNode", ringwire.AdminReplaceNode},
+				{"AdminJoinToken", ringwire.AdminJoinToken},
 				{"AdminSeedingStatus", ringwire.AdminSeedingStatus}, {"AdminSeedingRetry", ringwire.AdminSeedingRetry},
 				{"AdminSeedingForget", ringwire.AdminSeedingForget},
 				{"AdminUpgradeStatus", ringwire.AdminUpgradeStatus}, {"AdminFinalize", ringwire.AdminFinalize},
@@ -344,7 +348,7 @@ func currentRingConstants(sourceDir string) (ringConstants, error) {
 			},
 			"index_state": {
 				{"AdminIndexReady", ringwire.AdminIndexReady}, {"AdminIndexBuilding", ringwire.AdminIndexBuilding},
-				{"AdminIndexConflicted", ringwire.AdminIndexConflicted},
+				{"AdminIndexConflicted", ringwire.AdminIndexConflicted}, {"AdminIndexDropping", ringwire.AdminIndexDropping},
 			},
 			"serving": {
 				{"ServingOK", ringwire.ServingOK}, {"ServingNoQuorum", ringwire.ServingNoQuorum},
@@ -390,7 +394,8 @@ func currentRingConstants(sourceDir string) (ringConstants, error) {
 			// ringadmin.go:adminBucketIDText writes a bucket id as %016x.
 			BucketID:          "16 lowercase hex digits",
 			FieldNameMaxBytes: int(fieldNameMax),
-			// ringadmin_member.go:checkMembershipRequest refuses witness on every command but join.
+			// ringadmin_member.go:checkMembershipRequest refuses witness on every command that names a node but join;
+			// join_token names none and takes it for the token of a witness.
 			WitnessOnlyOnJoin: true,
 		},
 		Documents: source.documents,

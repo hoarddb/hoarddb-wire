@@ -69,6 +69,8 @@ var pinnedLimits = []struct {
 	{"MaxAggregateFilterBytes", MaxAggregateFilterBytes, 1048576},
 	{"MaxAdminRefusedPeers", MaxAdminRefusedPeers, 64},
 	{"MaxMemberResult", MaxMemberResult, 512},
+	{"MaxTokenResult", MaxTokenResult, 4096},
+	{"JoinTokenMaxTTL", JoinTokenMaxTTL, 86400},
 	{"MaxUsers", MaxUsers, 10000},
 	{"MaxUserGrants", MaxUserGrants, 64},
 	{"MaxUserResult", MaxUserResult, 512},

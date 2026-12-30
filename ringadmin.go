@@ -56,6 +56,8 @@ const (
 	// repeats the name as confirm, and a driver sends it once: after an unknown outcome a repeat
 	// could meet a new database of the same name.
 	AdminDropDatabase = "drop_database"
+	// AdminCreateGlobalIndex declares an index over 1 to 8 buckets and indexes the documents they hold.
+	AdminCreateGlobalIndex = "create_global_index"
 	// AdminDescribeDatabase returns a database's id and replication factor and one page of its buckets.
 	AdminDescribeDatabase = "describe_database"
 	// AdminDescribeNode returns the facts of the node that answers: id, build, uptime, cluster
@@ -147,6 +149,8 @@ type RingAdminRequest struct {
 	// and both are nil for every other command. An alter changes at least one thing.
 	Add  []RingAdminField
 	Drop []string
+	// Kinds are the buckets a create_global_index spans, each with its fields; nil for every other command.
+	Kinds []RingAdminIndexKind
 	// ExpireField is the datetime field a create_bucket expires its documents at, or the one an
 	// alter_bucket sets (`set expire at`); ExpirePaths names, per fifoStore or lifoStore field of a
 	// create_bucket, the element path of its datetime; DropExpire is an alter_bucket's
@@ -174,8 +178,8 @@ type RingAdminRequest struct {
 	// Cursor is the opaque resume point of the previous page of the same listing.
 	Cursor []byte
 	// NodeID, DataAddr and Witness are the members of the membership commands: join takes all
-	// three, replace_node takes NodeID and DataAddr, the rest take NodeID only. They are zero
-	// for every other command.
+	// three, replace_node takes NodeID and, in the form a join token replaced, DataAddr, join_token
+	// takes Witness, the rest take NodeID only. They are zero for every other command.
 	NodeID, DataAddr string
 	Witness          bool
 	// AcceptLoss is the accept_loss of replace_node and remove_node (the CLI's --accept-loss): act on
@@ -209,6 +213,12 @@ type RingAdminRequest struct {
 	// Cancel asks leave to cancel a departure already started; it is left off the wire when
 	// false and is false for every other command.
 	Cancel bool
+	// TTLSeconds, List and Revoke are join_token's: TTLSeconds is the lifetime of a new token (0 takes
+	// the server's default), List reads the tokens instead of making one, and Revoke is the id of an
+	// unused token to cancel. At most one of a new token, List and Revoke is asked for.
+	TTLSeconds int64
+	List       bool
+	Revoke     string
 }
 
 // The wire documents. Member order is the spec's table and is the canonical layout.
@@ -356,6 +366,7 @@ var adminCommandChecks = []adminCommandCheck{
 	{AdminLeave, checkMembershipRequest},
 	{AdminRemoveNode, checkMembershipRequest},
 	{AdminReplaceNode, checkMembershipRequest},
+	{AdminJoinToken, checkMembershipRequest},
 	{AdminCreateUser, checkUserRequest},
 	{AdminAlterUser, checkUserRequest},
 	{AdminDropUser, checkUserRequest},
@@ -368,6 +379,7 @@ var adminCommandChecks = []adminCommandCheck{
 	{AdminDumpOpen, checkDumpOpenRequest},
 	{AdminDumpKeepalive, checkDumpSnapshotRequest},
 	{AdminDumpClose, checkDumpSnapshotRequest},
+	{AdminCreateGlobalIndex, checkAdminCreateGlobalIndex},
 }
 
 // adminCommands lists the cmd values, for the refusal that names them.
@@ -533,7 +545,8 @@ func adminStray(req RingAdminRequest, takes string) error {
 		return Refusal("%s takes no user member (name, expect_seq, expect_drop_seq, credential, enabled, roles, role, db), which only the user commands take. Remove them", req.Cmd)
 	}
 	if !isMembershipCmd(req.Cmd) {
-		for member, set := range map[string]bool{"node_id": req.NodeID != "", "data_addr": req.DataAddr != "", "witness": req.Witness, "accept_loss": req.AcceptLoss, "key_id": req.KeyID != "", "cancel": req.Cancel} {
+		for member, set := range map[string]bool{"node_id": req.NodeID != "", "data_addr": req.DataAddr != "", "witness": req.Witness, "accept_loss": req.AcceptLoss, "key_id": req.KeyID != "", "cancel": req.Cancel,
+			"ttl_seconds": req.TTLSeconds != 0, "list": req.List, "revoke": req.Revoke != ""} {
 			if set {
 				return Refusal("%s takes no %s, which only the membership commands take. Remove %s", req.Cmd, member, member)
 			}
@@ -544,9 +557,9 @@ func adminStray(req RingAdminRequest, takes string) error {
 		"fields": req.Fields != nil, "indexes": len(req.Indexes) > 0, "drop_indexes": len(req.DropIndexes) > 0, "add_index": len(req.AddIndex) > 0, "aggregates": len(req.Aggregates) > 0, "limit": req.Limit != nil, "cursor": len(req.Cursor) != 0,
 		"expire_field": req.ExpireField != "", "expire_paths": req.ExpirePaths != nil, "drop_expire": req.DropExpire,
 		"add": req.Add != nil, "drop": req.Drop != nil, "expect_bucket_id": req.ExpectBucketID != 0, "confirm": req.Confirm != "", "slot": req.Slot != nil, "anyway": req.Anyway, "to": req.To != 0,
-		"snapshot": req.Snapshot != nil, "databases": req.Databases != nil, "set": req.StaleReads != nil || len(req.ClusterSet) > 0, "reset": len(req.ClusterReset) > 0,
+		"snapshot": req.Snapshot != nil, "databases": req.Databases != nil, "set": req.StaleReads != nil || len(req.ClusterSet) > 0, "reset": len(req.ClusterReset) > 0, "kinds": req.Kinds != nil,
 	}
-	for _, member := range []string{"database", "name", "bucket", "rf", "storage", "durability", "encryption", "fields", "indexes", "drop_indexes", "aggregates", "add", "drop", "add_index", "expire_field", "expire_paths", "drop_expire", "slot", "anyway", "to", "limit", "cursor", "expect_bucket_id", "confirm", "snapshot", "databases", "set", "reset"} {
+	for _, member := range []string{"database", "name", "bucket", "rf", "storage", "durability", "encryption", "fields", "indexes", "drop_indexes", "aggregates", "add", "drop", "add_index", "expire_field", "expire_paths", "drop_expire", "slot", "anyway", "to", "limit", "cursor", "expect_bucket_id", "confirm", "snapshot", "databases", "set", "reset", "kinds"} {
 		if set[member] && adminExpireMemberOf(req.Cmd, member) {
 			continue // create_bucket and alter_bucket take these; their own checks name which
 		}
@@ -815,9 +828,11 @@ func adminDocOf(req RingAdminRequest) any {
 		return adminAlterDatabaseDoc{Cmd: req.Cmd, Database: req.Database, RF: req.RF, Durability: req.Durability}
 	case AdminSyncDatabase:
 		return adminSyncDatabaseDoc{Cmd: req.Cmd, Database: req.Database}
+	case AdminCreateGlobalIndex:
+		return adminCreateGlobalIndexDoc{Cmd: req.Cmd, Database: req.Database, Name: req.Name, Kinds: adminIndexKindDocs(req.Kinds)}
 	case AdminDropDatabase:
 		return adminDropDatabaseDoc{Cmd: req.Cmd, Database: req.Database, Confirm: req.Confirm}
-	case AdminJoin, AdminPromote, AdminLeave, AdminRemoveNode, AdminReplaceNode:
+	case AdminJoin, AdminPromote, AdminLeave, AdminRemoveNode, AdminReplaceNode, AdminJoinToken:
 		return membershipDocOf(req)
 	case AdminSeedingStatus, AdminSeedingRetry, AdminSeedingForget:
 		return seedingDocOf(req)
@@ -879,7 +894,7 @@ func DecodeRingAdmin(raw []byte) (RingAdminRequest, error) {
 	if err != nil || !isString {
 		return RingAdminRequest{}, Refusal("an admin request starts with cmd, a string. Send one of %s", adminCommands)
 	}
-	if cmd != AdminCreateBucket && cmd != AdminAlterBucket && len(raw) > ringAdminSmallBody {
+	if cmd != AdminCreateBucket && cmd != AdminAlterBucket && cmd != AdminCreateGlobalIndex && len(raw) > ringAdminSmallBody {
 		return RingAdminRequest{}, Refusal("a %s request is %d bytes and at most %d are taken. Send a name, a limit and a cursor only", cmd, len(raw), ringAdminSmallBody)
 	}
 	req, err := unpackAdmin(cmd, raw)
@@ -910,6 +925,8 @@ func unpackAdmin(cmd string, raw []byte) (RingAdminRequest, error) {
 		return RingAdminRequest{}, Refusal("a %s request is not the document of that command (its members, each of its stated type): %v", cmd, err)
 	}
 	switch cmd {
+	case AdminCreateGlobalIndex:
+		return unpackCreateGlobalIndex(raw)
 	case AdminCreateDatabase:
 		var doc adminCreateDatabaseDoc
 		if err := bson.Unmarshal(raw, &doc); err != nil {
@@ -1008,7 +1025,7 @@ func unpackAdmin(cmd string, raw []byte) (RingAdminRequest, error) {
 			}
 		}
 		return RingAdminRequest{Cmd: cmd}, nil
-	case AdminJoin, AdminPromote, AdminLeave, AdminRemoveNode, AdminReplaceNode:
+	case AdminJoin, AdminPromote, AdminLeave, AdminRemoveNode, AdminReplaceNode, AdminJoinToken:
 		return unpackMembershipRequest(cmd, raw)
 	case AdminSeedingStatus, AdminSeedingRetry, AdminSeedingForget:
 		return unpackSeedingRequest(cmd, raw)
@@ -1127,6 +1144,11 @@ type RingAdminReply struct {
 	// GlobalIndexes answers describe_bucket with the names of the global indexes the bucket is in;
 	// nil when it is in none.
 	GlobalIndexes []string
+	// GlobalIndex answers create_global_index and is nil for every other command.
+	GlobalIndex *RingAdminGlobalIndex
+	// OrderedBuilt answers describe_bucket with how many of the 8192 slots the build of the bucket's
+	// ordered indexes has finished; 0 when none is building.
+	OrderedBuilt int
 	// Buckets, More and Cursor answer show_buckets. Buckets is non-nil, possibly empty.
 	Buckets []RingAdminListed
 	More    bool
@@ -1135,7 +1157,7 @@ type RingAdminReply struct {
 	// database). Databases, More and Cursor answer show_databases; Databases is non-nil.
 	Name      string
 	Databases []RingAdminDatabase
-	// Membership answers the five membership commands and is nil for every other command.
+	// Membership answers the membership commands and is nil for every other command.
 	Membership *RingAdminMembership
 	// Node answers describe_node and is nil for every other command.
 	Node *RingAdminNode
@@ -1240,6 +1262,8 @@ type adminBucketReplyDoc struct {
 	ExpirePendingMore bool  `bson:"expire_pending_more,omitempty"`
 	// The global indexes the bucket is in, by name, left out when it is in none.
 	GlobalIndexes []string `bson:"global_indexes,omitempty"`
+	// The slots the build of the ordered indexes has finished, left out when none is building.
+	OrderedBuilt int32 `bson:"ordered_built,omitempty"`
 }
 
 type adminReplyAggregateDoc struct {
@@ -1326,6 +1350,12 @@ func checkRingAdminReply(reply RingAdminReply) error {
 	if reply.GlobalIndexes != nil && reply.Cmd != AdminDescribeBucket {
 		return Refusal("a %s reply holds no global_indexes, which only a describe_bucket reply answers with", reply.Cmd)
 	}
+	if reply.GlobalIndex != nil && reply.Cmd != AdminCreateGlobalIndex {
+		return Refusal("a %s reply holds no global index, which only a create_global_index reply answers with", reply.Cmd)
+	}
+	if err := checkOrderedBuilt(reply); err != nil {
+		return err
+	}
 	if reply.Node != nil && reply.Cmd != AdminDescribeNode {
 		return Refusal("a %s reply holds no node, which only a describe_node reply answers with", reply.Cmd)
 	}
@@ -1367,7 +1397,7 @@ func checkRingAdminReply(reply RingAdminReply) error {
 	case AdminShowMembers:
 		return checkShowMembersReply(reply, reply.Node == nil && reply.Membership == nil && reply.Settings == nil && reply.Seeding == nil && reply.Users == nil && reply.Upgrade == nil && reply.Dump == nil &&
 			reply.WasRF == 0 && reply.CopiesReady == 0 && reply.CopiesTotal == 0 && reply.SyncedNodes == 0 && zeroBucket && zeroList && zeroDatabase && zeroDatabaseList)
-	case AdminJoin, AdminPromote, AdminLeave, AdminRemoveNode, AdminReplaceNode, AdminFinalize:
+	case AdminJoin, AdminPromote, AdminLeave, AdminRemoveNode, AdminReplaceNode, AdminJoinToken, AdminFinalize:
 		return checkMembershipReply(reply, reply.Node == nil && reply.Seeding == nil && zeroBucket && zeroList && zeroDatabase && zeroDatabaseList)
 	case AdminSeedingStatus, AdminSeedingRetry, AdminSeedingForget:
 		if reply.Seeding == nil {
@@ -1388,6 +1418,8 @@ func checkRingAdminReply(reply RingAdminReply) error {
 			return Refusal("a describe_node reply is node_id, version, uptime_ms, member_state, members, voters, epoch, leader, default_rf, serving and optionally host, and nothing else")
 		}
 		return CheckAdminNode(reply.Node)
+	case AdminCreateGlobalIndex:
+		return checkGlobalIndexReply(reply)
 	case AdminDropDatabase:
 		dropped := RingAdminReply{Cmd: reply.Cmd, DatabaseID: reply.DatabaseID, State: "dropping", GrantsKept: reply.GrantsKept, LoginsKept: reply.LoginsKept}
 		if !reflect.DeepEqual(reply, dropped) {
@@ -1568,6 +1600,8 @@ const maxAdminFieldTable = MaxUserFields + 1
 
 func adminReplyDocOf(reply RingAdminReply) any {
 	switch reply.Cmd {
+	case AdminCreateGlobalIndex:
+		return adminGlobalIndexReplyDoc{Cmd: reply.Cmd, Name: reply.GlobalIndex.Name, State: reply.GlobalIndex.State, Kinds: adminIndexKindDocs(reply.GlobalIndex.Kinds)}
 	case AdminDropBucket:
 		return adminDropReplyDoc{Cmd: reply.Cmd, BucketID: adminBucketIDText(reply.BucketID), State: reply.State}
 	case AdminDescribeNode:
@@ -1589,7 +1623,7 @@ func adminReplyDocOf(reply RingAdminReply) any {
 		return showClusterSettingsReplyDocOf(reply.Settings)
 	case AdminShowMembers:
 		return adminMembersReplyDocOf(reply.Members)
-	case AdminJoin, AdminPromote, AdminLeave, AdminRemoveNode, AdminReplaceNode, AdminFinalize:
+	case AdminJoin, AdminPromote, AdminLeave, AdminRemoveNode, AdminReplaceNode, AdminJoinToken, AdminFinalize:
 		return adminMemberReplyDoc{Cmd: reply.Cmd, Epoch: reply.Membership.Epoch, StateSeq: reply.Membership.StateSeq, Result: reply.Membership.Result}
 	case AdminSeedingStatus, AdminSeedingRetry, AdminSeedingForget:
 		return seedingReplyDocOf(reply.Cmd, reply.Seeding)
@@ -1608,7 +1642,7 @@ func adminReplyDocOf(reply RingAdminReply) any {
 		return adminBucketReplyDoc{Cmd: reply.Cmd, BucketID: adminBucketIDText(reply.BucketID), State: reply.State,
 			DeclVersion: reply.DeclVersion, SchemaVersionSeen: reply.SchemaVersionSeen, Fields: fields, Indexes: adminReplyIndexDocs(reply.Indexes), Aggregates: aggregates,
 			ExpireField: reply.ExpireField, ExpireStores: adminExpireStoreDocs(reply.ExpireStores),
-			ExpirePending: reply.ExpirePending, ExpirePendingMore: reply.ExpirePendingMore, GlobalIndexes: reply.GlobalIndexes}
+			ExpirePending: reply.ExpirePending, ExpirePendingMore: reply.ExpirePendingMore, GlobalIndexes: reply.GlobalIndexes, OrderedBuilt: int32(reply.OrderedBuilt)}
 	}
 	if reply.Cmd == AdminShowDatabases {
 		databases := make([]adminListedDatabaseDoc, 0, len(reply.Databases))
@@ -1727,6 +1761,8 @@ func unpackAdminReply(cmd string, raw []byte) (RingAdminReply, error) {
 		return RingAdminReply{}, Refusal("a %s reply is not the document of that command (its members, each of its stated type): %v", cmd, err)
 	}
 	switch cmd {
+	case AdminCreateGlobalIndex:
+		return unpackGlobalIndexReply(cmd, raw)
 	case AdminCreateUser, AdminAlterUser, AdminDropUser, AdminGrantRole, AdminRevokeRole, AdminShowUsers, AdminDescribeUser:
 		return unpackUserReply(cmd, raw)
 	case AdminUpgradeStatus:
@@ -1739,7 +1775,7 @@ func unpackAdminReply(cmd string, raw []byte) (RingAdminReply, error) {
 		return unpackShowClusterSettingsReply(raw)
 	case AdminShowMembers:
 		return unpackShowMembersReply(raw)
-	case AdminJoin, AdminPromote, AdminLeave, AdminRemoveNode, AdminReplaceNode, AdminFinalize:
+	case AdminJoin, AdminPromote, AdminLeave, AdminRemoveNode, AdminReplaceNode, AdminJoinToken, AdminFinalize:
 		return unpackMembershipReply(cmd, raw)
 	case AdminSeedingStatus, AdminSeedingRetry, AdminSeedingForget:
 		return unpackSeedingReply(cmd, raw)
@@ -1794,7 +1830,7 @@ func unpackAdminReply(cmd string, raw []byte) (RingAdminReply, error) {
 			aggregates = append(aggregates, RingAdminReplyAggregate{Store: aggregate.Store, ID: uint8(aggregate.ID), Kind: aggregate.Kind, Field: aggregate.Field, By: aggregate.By, State: aggregate.State})
 		}
 		reply := RingAdminReply{Cmd: cmd, BucketID: id, State: doc.State, DeclVersion: doc.DeclVersion, SchemaVersionSeen: doc.SchemaVersionSeen, Fields: fields, Aggregates: aggregates, ExpireField: doc.ExpireField,
-			ExpirePending: doc.ExpirePending, ExpirePendingMore: doc.ExpirePendingMore, GlobalIndexes: doc.GlobalIndexes}
+			ExpirePending: doc.ExpirePending, ExpirePendingMore: doc.ExpirePendingMore, GlobalIndexes: doc.GlobalIndexes, OrderedBuilt: int(doc.OrderedBuilt)}
 		if reply.Indexes, err = adminReplyIndexesOf(doc.Indexes); err != nil {
 			return RingAdminReply{}, err
 		}
@@ -1916,7 +1952,7 @@ func writtenAsDefault(cmd string, raw []byte) string {
 	if !isMembershipCmd(cmd) {
 		return ""
 	}
-	for _, flag := range []string{"witness", "accept_loss", "cancel"} {
+	for _, flag := range []string{"witness", "accept_loss", "cancel", "list"} {
 		if value, err := bson.Raw(raw).LookupErr(flag); err == nil {
 			if set, isBool := value.BooleanOK(); isBool && !set {
 				return flag
